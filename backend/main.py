@@ -1,0 +1,326 @@
+from contextlib import asynccontextmanager
+from datetime import date, datetime
+import asyncio
+from fastapi import FastAPI, Depends, HTTPException, Query
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from models import Base, TelemetryRaw, DailyEnergyStats
+from collector import DeyeCollector, DATABASE_URL, SessionLocal
+from g12w_calculator import G12WCalculator
+from advisor import NightChargingAdvisor
+from diagnostics import SystemDiagnostics
+from forecast import PVForecaster
+from battery_range import BatteryRangeCalculator
+
+# Initialize database session
+engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+SessionLocalMaker = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+calculator = G12WCalculator()
+advisor = NightChargingAdvisor()
+diagnostics = SystemDiagnostics(battery_capacity_kwh=10.0)
+forecaster = PVForecaster()
+range_calculator = BatteryRangeCalculator(battery_capacity_kwh=10.0, reserve_soc=15.0)
+
+# Tariff rates (brutto PLN/kWh)
+RATE_T1 = 0.7221
+RATE_T2 = 0.5271
+RATE_G11 = 0.6189
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    collector = DeyeCollector()
+    collector_task = asyncio.create_task(collector.run())
+    yield
+    collector_task.cancel()
+
+app = FastAPI(title="Deye Local Monitor API", version="1.0.0", lifespan=lifespan)
+
+def get_db():
+    db = SessionLocalMaker()
+    try:
+        yield db
+    finally:
+        db.close()
+
+@app.get("/api/v1/live")
+def get_live_data(db = Depends(get_db)):
+    latest = db.query(TelemetryRaw).order_by(TelemetryRaw.timestamp.desc()).first()
+    if not latest:
+        return {
+            "timestamp": datetime.utcnow().isoformat(),
+            "pv1_power": 0.0,
+            "pv2_power": 0.0,
+            "total_pv_power": 0.0,
+            "battery_power": 0.0,
+            "grid_power": 0.0,
+            "house_power": 0.0,
+            "soc": 0.0,
+            "battery_temp": 25.0,
+            "inverter_temp": 30.0,
+            "tariff_zone": calculator.get_tariff_zone()
+        }
+
+    return {
+        "timestamp": latest.timestamp.isoformat(),
+        "pv1_power": latest.pv1_power,
+        "pv2_power": latest.pv2_power,
+        "total_pv_power": latest.pv1_power + latest.pv2_power,
+        "battery_power": latest.battery_power,
+        "grid_power": latest.grid_power,
+        "house_power": latest.house_power,
+        "soc": latest.soc,
+        "battery_temp": latest.battery_temp,
+        "inverter_temp": latest.inverter_temp,
+        "tariff_zone": latest.tariff_zone
+    }
+
+@app.get("/api/v1/stats/daily")
+def get_daily_stats(date_str: str = Query(..., alias="date", description="Format YYYY-MM-DD"), db = Depends(get_db)):
+    try:
+        target_date = date.fromisoformat(date_str)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+
+    stats = db.query(DailyEnergyStats).filter_by(date=target_date).first()
+    
+    pv = stats.pv_kwh if stats else 0.0
+    bat_ch = stats.battery_charge_kwh if stats else 0.0
+    bat_dch = stats.battery_discharge_kwh if stats else 0.0
+    grid_exp = stats.grid_export_kwh if stats else 0.0
+    t1 = stats.grid_import_t1_kwh if stats else 0.0
+    t2 = stats.grid_import_t2_kwh if stats else 0.0
+    house = stats.house_consumption_kwh if stats else 0.0
+
+    battery_efficiency_pct = round((bat_dch / bat_ch * 100.0), 1) if bat_ch > 0 else 0.0
+    battery_losses_kwh = round(max(0.0, bat_ch - bat_dch), 2)
+
+    cost_g12w = (t1 * RATE_T1) + (t2 * RATE_T2)
+    cost_g11 = (t1 + t2) * RATE_G11
+    savings_vs_g11 = max(0.0, cost_g11 - cost_g12w)
+    self_consumed_pv = max(0.0, pv - grid_exp)
+    pv_savings = self_consumed_pv * RATE_G11
+    total_day_savings = savings_vs_g11 + pv_savings
+
+    return {
+        "date": date_str,
+        "pv_kwh": pv,
+        "battery_charge_kwh": bat_ch,
+        "battery_discharge_kwh": bat_dch,
+        "battery_efficiency_pct": battery_efficiency_pct,
+        "battery_losses_kwh": battery_losses_kwh,
+        "grid_export_kwh": grid_exp,
+        "grid_import_t1_kwh": t1,
+        "grid_import_t2_kwh": t2,
+        "house_consumption_kwh": house,
+        "cost_g12w_pln": round(cost_g12w, 2),
+        "cost_g11_pln": round(cost_g11, 2),
+        "today_savings_pln": round(total_day_savings, 2)
+    }
+
+@app.get("/api/v1/stats/summary")
+def get_summary_stats(
+    from_date: str = Query(..., alias="from"),
+    to_date: str = Query(..., alias="to"),
+    db = Depends(get_db)
+):
+    try:
+        d_from = date.fromisoformat(from_date)
+        d_to = date.fromisoformat(to_date)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+
+    records = db.query(DailyEnergyStats).filter(DailyEnergyStats.date >= d_from, DailyEnergyStats.date <= d_to).all()
+
+    pv = sum(r.pv_kwh for r in records)
+    bat_ch = sum(r.battery_charge_kwh for r in records)
+    bat_dch = sum(r.battery_discharge_kwh for r in records)
+    grid_exp = sum(r.grid_export_kwh for r in records)
+    t1 = sum(r.grid_import_t1_kwh for r in records)
+    t2 = sum(r.grid_import_t2_kwh for r in records)
+    house = sum(r.house_consumption_kwh for r in records)
+
+    battery_efficiency_pct = round((bat_dch / bat_ch * 100.0), 1) if bat_ch > 0 else 0.0
+    battery_losses_kwh = round(max(0.0, bat_ch - bat_dch), 2)
+
+    cost_g12w = (t1 * RATE_T1) + (t2 * RATE_T2)
+    cost_g11 = (t1 + t2) * RATE_G11
+    savings_vs_g11 = max(0.0, cost_g11 - cost_g12w)
+    self_consumed_pv = max(0.0, pv - grid_exp)
+    pv_savings = self_consumed_pv * RATE_G11
+    total_period_savings = savings_vs_g11 + pv_savings
+
+    return {
+        "from": from_date,
+        "to": to_date,
+        "pv_kwh": pv,
+        "battery_charge_kwh": bat_ch,
+        "battery_discharge_kwh": bat_dch,
+        "battery_efficiency_pct": battery_efficiency_pct,
+        "battery_losses_kwh": battery_losses_kwh,
+        "grid_export_kwh": grid_exp,
+        "grid_import_t1_kwh": t1,
+        "grid_import_t2_kwh": t2,
+        "house_consumption_kwh": house,
+        "cost_g12w_pln": round(cost_g12w, 2),
+        "cost_g11_pln": round(cost_g11, 2),
+        "period_savings_pln": round(total_period_savings, 2)
+    }
+
+@app.get("/api/v1/battery/efficiency")
+def get_battery_efficiency_stats(
+    from_date: str = Query(None, alias="from"),
+    to_date: str = Query(None, alias="to"),
+    db = Depends(get_db)
+):
+    query = db.query(DailyEnergyStats)
+    if from_date and to_date:
+        try:
+            d_from = date.fromisoformat(from_date)
+            d_to = date.fromisoformat(to_date)
+            query = query.filter(DailyEnergyStats.date >= d_from, DailyEnergyStats.date <= d_to)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+    
+    records = query.all()
+    total_charged = sum(r.battery_charge_kwh for r in records)
+    total_discharged = sum(r.battery_discharge_kwh for r in records)
+    efficiency = round((total_discharged / total_charged * 100.0), 1) if total_charged > 0 else 0.0
+    losses = round(max(0.0, total_charged - total_discharged), 2)
+
+    return {
+        "total_charged_kwh": round(total_charged, 2),
+        "total_discharged_kwh": round(total_discharged, 2),
+        "battery_efficiency_pct": efficiency,
+        "battery_losses_kwh": losses,
+        "records_count": len(records)
+    }
+
+@app.get("/api/v1/advisor")
+def get_night_advisor(db = Depends(get_db)):
+    latest = db.query(TelemetryRaw).order_by(TelemetryRaw.timestamp.desc()).first()
+    soc = latest.soc if latest else 50.0
+    return advisor.get_advice(soc)
+
+@app.get("/api/v1/diagnostics")
+def get_system_diagnostics(db = Depends(get_db)):
+    latest = db.query(TelemetryRaw).order_by(TelemetryRaw.timestamp.desc()).first()
+    total_discharge = sum(r.battery_discharge_kwh for r in db.query(DailyEnergyStats).all())
+
+    telemetry_dict = {
+        "pv1_power": latest.pv1_power if latest else 0.0,
+        "pv2_power": latest.pv2_power if latest else 0.0,
+        "inverter_temp": latest.inverter_temp if latest else 30.0,
+        "battery_temp": latest.battery_temp if latest else 25.0,
+    }
+
+    report = diagnostics.analyze_telemetry(telemetry_dict, total_discharge)
+    return report
+
+@app.get("/api/v1/forecast")
+def get_pv_forecast():
+    return forecaster.get_forecast()
+
+@app.get("/api/v1/battery/range")
+def get_battery_range(db = Depends(get_db)):
+    return range_calculator.calculate_range(db)
+
+@app.get("/api/v1/self-sufficiency")
+def get_self_sufficiency(db = Depends(get_db)):
+    records = db.query(DailyEnergyStats).order_by(DailyEnergyStats.date.desc()).all()
+    
+    today_record = records[0] if records else None
+    today_self_suff = 0.0
+    if today_record and (today_record.house_consumption_kwh or 0.0) > 0:
+        import_today = (today_record.grid_import_t1_kwh or 0.0) + (today_record.grid_import_t2_kwh or 0.0)
+        self_consumed = max(0.0, today_record.house_consumption_kwh - import_today)
+        today_self_suff = round(min(100.0, (self_consumed / today_record.house_consumption_kwh) * 100.0), 1)
+
+    current_month = datetime.utcnow().strftime("%Y-%m")
+    month_records = [r for r in records if r.date.strftime("%Y-%m") == current_month]
+    month_house = sum((r.house_consumption_kwh or 0.0) for r in month_records)
+    month_import = sum(((r.grid_import_t1_kwh or 0.0) + (r.grid_import_t2_kwh or 0.0)) for r in month_records)
+    month_self_consumed = max(0.0, month_house - month_import)
+    month_self_suff = round(min(100.0, (month_self_consumed / month_house) * 100.0), 1) if month_house > 0 else 0.0
+
+    current_streak = 0
+    m_streak = 0
+    cur_m = 0
+    
+    chrono_records = sorted(records, key=lambda x: x.date)
+    for r in chrono_records:
+        imp = (r.grid_import_t1_kwh or 0.0) + (r.grid_import_t2_kwh or 0.0)
+        if imp < 0.2:
+            cur_m += 1
+            if cur_m > m_streak:
+                m_streak = cur_m
+        else:
+            cur_m = 0
+
+    for r in records:
+        imp = (r.grid_import_t1_kwh or 0.0) + (r.grid_import_t2_kwh or 0.0)
+        if imp < 0.2:
+            current_streak += 1
+        else:
+            break
+
+    last_7_days = []
+    for r in records[:7]:
+        imp = (r.grid_import_t1_kwh or 0.0) + (r.grid_import_t2_kwh or 0.0)
+        house = r.house_consumption_kwh or 0.0
+        sc = max(0.0, house - imp)
+        pct = round(min(100.0, (sc / house) * 100.0), 1) if house > 0 else 0.0
+        last_7_days.append({
+            "date": r.date.isoformat(),
+            "self_sufficiency_pct": pct,
+            "house_kwh": round(house, 2),
+            "import_kwh": round(imp, 2)
+        })
+
+    achievements = [
+        {"title": "Pierwszy krok", "unlocked": m_streak >= 1, "desc": "1 dzień bez poboru z sieci"},
+        {"title": "Niezależny dom", "unlocked": m_streak >= 3, "desc": "Passa 3 dni bez poboru z sieci"},
+        {"title": "Bunkir Energetyczny", "unlocked": m_streak >= 7, "desc": "Passa 7 dni bez poboru z sieci"},
+        {"title": "Pełna Autonomia", "unlocked": m_streak >= 30, "desc": "Passa 30 dni bez poboru z sieci"}
+    ]
+
+    return {
+        "today_self_sufficiency_pct": today_self_suff,
+        "month_self_sufficiency_pct": month_self_suff,
+        "current_streak_days": current_streak,
+        "max_streak_days": m_streak,
+        "achievements": achievements,
+        "last_7_days": last_7_days
+    }
+
+@app.get("/api/v1/alerts")
+def get_system_alerts(db = Depends(get_db)):
+    latest = db.query(TelemetryRaw).order_by(TelemetryRaw.timestamp.desc()).first()
+    alerts = []
+    if latest:
+        total_pv = latest.pv1_power + latest.pv2_power
+        # 1. Autoconsumption alert
+        if total_pv > 3000.0 and latest.soc >= 95.0:
+            alerts.append({
+                "title": "Autokonsumpcja",
+                "message": f"PV produkuje {total_pv / 1000.0:.1f}kW, bateria pełna.",
+                "type": "success"
+            })
+        # 2. T1 Peak tariff alert
+        if latest.tariff_zone == "T1" and latest.soc <= 20.0:
+            alerts.append({
+                "title": "Droga energia (T1)",
+                "message": "Bateria spadła do 20% w szczycie T1. Zredukuj obciążenie, aby unikać drogiego prądu z sieci.",
+                "type": "warning"
+            })
+        # 3. Off-grid grid loss alert
+        if latest.grid_power == 0.0 and latest.house_power > 100.0:
+            alerts.append({
+                "title": "Zanik sieci (Off-grid)",
+                "message": "PGE wyłączyło prąd, falownik przeszedł w tryb awaryjny (Off-grid).",
+                "type": "error"
+            })
+    return {"alerts": alerts}
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

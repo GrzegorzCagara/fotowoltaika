@@ -1,0 +1,150 @@
+package com.example.deyemonitor.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.deyemonitor.data.ApiService
+import com.example.deyemonitor.data.AdvisorResponse
+import com.example.deyemonitor.data.AlertItem
+import com.example.deyemonitor.data.BatteryRangeResponse
+import com.example.deyemonitor.data.DailyStats
+import com.example.deyemonitor.data.DiagnosticsResponse
+import com.example.deyemonitor.data.ForecastResponse
+import com.example.deyemonitor.data.LiveStatus
+import com.example.deyemonitor.data.SelfSufficiencyResponse
+import com.example.deyemonitor.data.SummaryStats
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+
+class MainViewModel : ViewModel() {
+    private val apiService = ApiService.create()
+
+    private val _liveStatus = MutableStateFlow<LiveStatus?>(null)
+    val liveStatus: StateFlow<LiveStatus?> = _liveStatus.asStateFlow()
+
+    private val _dailyStats = MutableStateFlow<DailyStats?>(null)
+    val dailyStats: StateFlow<DailyStats?> = _dailyStats.asStateFlow()
+
+    private val _summaryStats = MutableStateFlow<SummaryStats?>(null)
+    val summaryStats: StateFlow<SummaryStats?> = _summaryStats.asStateFlow()
+
+    private val _advisor = MutableStateFlow<AdvisorResponse?>(null)
+    val advisor: StateFlow<AdvisorResponse?> = _advisor.asStateFlow()
+
+    private val _diagnostics = MutableStateFlow<DiagnosticsResponse?>(null)
+    val diagnostics: StateFlow<DiagnosticsResponse?> = _diagnostics.asStateFlow()
+
+    private val _forecast = MutableStateFlow<ForecastResponse?>(null)
+    val forecast: StateFlow<ForecastResponse?> = _forecast.asStateFlow()
+
+    private val _alerts = MutableStateFlow<List<AlertItem>>(emptyList())
+    val alerts: StateFlow<List<AlertItem>> = _alerts.asStateFlow()
+
+    private val _selfSufficiency = MutableStateFlow<SelfSufficiencyResponse?>(null)
+    val selfSufficiency: StateFlow<SelfSufficiencyResponse?> = _selfSufficiency.asStateFlow()
+
+    private val _batteryRange = MutableStateFlow<BatteryRangeResponse?>(null)
+    val batteryRange: StateFlow<BatteryRangeResponse?> = _batteryRange.asStateFlow()
+
+    init {
+        startLivePolling()
+        val today = LocalDate.now()
+        loadDailyStats(today.toString())
+        
+        val startOfMonth = today.withDayOfMonth(1).toString()
+        loadSummaryStats(startOfMonth, today.toString())
+        loadAdvisor()
+        loadDiagnostics()
+        loadForecast()
+        loadSelfSufficiency()
+        loadBatteryRange()
+    }
+
+    private fun startLivePolling() {
+        viewModelScope.launch {
+            while (true) {
+                try {
+                    _liveStatus.value = apiService.getLiveStatus()
+                    _alerts.value = apiService.getAlerts().alerts
+                    _batteryRange.value = apiService.getBatteryRange()
+                } catch (e: Exception) {
+                    // Handle network error
+                }
+                delay(3000)
+            }
+        }
+    }
+
+    fun loadDailyStats(dateStr: String) {
+        viewModelScope.launch {
+            try {
+                _dailyStats.value = apiService.getDailyStats(dateStr)
+            } catch (e: Exception) {
+                // Handle error
+            }
+        }
+    }
+
+    fun loadSummaryStats(from: String, to: String) {
+        viewModelScope.launch {
+            try {
+                _summaryStats.value = apiService.getSummaryStats(from, to)
+            } catch (e: Exception) {
+                // Handle error
+            }
+        }
+    }
+
+    fun loadAdvisor() {
+        viewModelScope.launch {
+            try {
+                _advisor.value = apiService.getAdvisor()
+            } catch (e: Exception) {
+                // Handle error
+            }
+        }
+    }
+
+    fun loadDiagnostics() {
+        viewModelScope.launch {
+            try {
+                _diagnostics.value = apiService.getDiagnostics()
+            } catch (e: Exception) {
+                // Handle error
+            }
+        }
+    }
+
+    fun loadForecast() {
+        viewModelScope.launch {
+            try {
+                _forecast.value = apiService.getForecast()
+            } catch (e: Exception) {
+                // Handle error
+            }
+        }
+    }
+
+    fun loadSelfSufficiency() {
+        viewModelScope.launch {
+            try {
+                _selfSufficiency.value = apiService.getSelfSufficiency()
+            } catch (e: Exception) {
+                // Handle error
+            }
+        }
+    }
+
+    fun loadBatteryRange() {
+        viewModelScope.launch {
+            try {
+                _batteryRange.value = apiService.getBatteryRange()
+            } catch (e: Exception) {
+                // Handle error
+            }
+        }
+    }
+}

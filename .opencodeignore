@@ -1,0 +1,17 @@
+deye-env/
+dEye-env/
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.db
+*.sqlite3
+*.csv
+*.log
+logs/
+.git/
+android/.gradle/
+android/build/
+android/app/build/
