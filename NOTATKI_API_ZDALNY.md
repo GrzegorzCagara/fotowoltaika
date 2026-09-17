@@ -13,19 +13,23 @@ Backend to FastAPI w `backend/main.py`, działa na porcie **8000**, autoryzacja 
   stabilny HTTPS URL `https://<nazwa-maszyny>.<nazwa-tailnetu>.ts.net/` za darmo, bez własnej domeny.
 - Alternatywa (np. na pożegnanie): Cloudflare Named Tunnel wymaga domeny (~10 zł/rok); Cloudflare Quick Tunnel zmienia URL po restarcie.
 
-## Co już zrobione
-- `android/app/src/main/java/com/example/deyemonitor/data/ApiService.kt`:
-  dodane stałe `USE_REMOTE_URL` (konst. `false`) i `REMOTE_URL` (placeholder `https://MACHINE.TAILNET.ts.net/`).
-  `BASE_URL` wybiera: remote URL → emulator (10.0.2.2) → LAN IP (192.168.1.199).
+## Stan wykonania (ZROBIONE)
+- **Mini PC (serwer 24/7)**: `debian-server` @ `192.168.1.200`, user `grzegorz`, SSH przez `ssh minipc` (klucz).
+- **Backend na mini PC**: usługa systemd `fotowoltaika.service` (`backend/deploy/fotowoltaika.service`),
+  `systemd enabled`, start `uvicorn main:app` na `0.0.0.0:8000`. Backend usuwalnie startowany wcześnie:
+  `pkill -f "uvicorn main:app"` przed pierwszym startem usługi.
+- **Repo**: klon na mini PC tylko z backendem (sparse-checkout: `git clone --sparse` + `git sparse-checkout set backend`).
+- **Tailscale**: zainstalowany + zalogowany (`moler555` tailnet), Funnel uruchomiony w tle:
+  `sudo tailscale funnel --bg 8000` (config w daemonie, przeżywa restart; tailscaled w systemd).
+- **Publiczny URL**: `https://debian-server.tail8124e8.ts.net/` → proxy do `127.0.0.1:8000`.
+- **Aplikacja Android**: `ApiService.kt` — `USE_REMOTE_URL = true`, `REMOTE_URL` = URL powyżej.
+  APK debug: `android/app/build/outputs/apk/debug/app-debug.apk`.
 
-## Kroki do zrobienia na mini PC (po szkoleniu, we wtorek)
-1. Install: `curl -fsSL https://tailscale.com/install.sh | sh`
-2. Login (darmowe konto): `sudo tailscale up` → link w przeglądarce.
-3. Funnel: `sudo tailscale funnel 8000`
-4. Sprawdzenie URL: `tailscale status` (nazwa maszyny + tailnet).
-5. Test: `https://<machine>.<tailnet>.ts.net/api/v1/live` (401 = OK, autoryzacja działa).
+## Parametry operations (do szybkiego przypomnienia)
+- Token API: w `backend/.env` na mini PC oraz konstanty w `ApiService.kt` (ten sam token w obu miejscach).
+- Test działania: `https://debian-server.tail8124e8.ts.net/api/v1/live` (401 bez tokena = OK).
+- Zatrzymanie funnela: `sudo tailscale funnel reset`. Włączenie znów: `sudo tailscale funnel --bg 8000`.
 
-## Kroki po uzyskaniu URL (do zrobienia tutaj)
-1. W `ApiService.kt` wpisać realny URL do `REMOTE_URL` i ustawić `USE_REMOTE_URL = true`.
-2. Upewnić się że backend na mini PC nasłuchuje na `0.0.0.0:8000` (backend już to robi).
-3. Zweryfikować poprawnie z telefonu (poza WiFi), np. przez `/api/v1/live`.
+## Detale techniczne
+- `ApiService.kt`: `BASE_URL` wybiera: remote URL (`USE_REMOTE_URL`) → emulator (10.0.2.2) → LAN IP (192.168.1.199).
+- Kolejność wyboru w `ApiService.kt:70-74`.

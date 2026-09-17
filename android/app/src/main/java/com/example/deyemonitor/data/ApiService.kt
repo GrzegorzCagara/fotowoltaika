@@ -56,8 +56,8 @@ interface ApiService {
     companion object {
         private const val DEVICE_LAN_IP = "192.168.1.199"
         private const val PORT = 8000
-        private const val USE_REMOTE_URL = false
-        private const val REMOTE_URL = "https://MACHINE.TAILNET.ts.net/"
+        private const val USE_REMOTE_URL = true
+        private const val REMOTE_URL = "https://debian-server.tail8124e8.ts.net/"
         private const val API_TOKEN = "rGveMJ0HIZVeldP3kU0T8QA3xQuu8zGDHrHoqprzJBw="
 
         private val isEmulator: Boolean =
