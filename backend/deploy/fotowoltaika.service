@@ -1,0 +1,15 @@
+[Unit]
+Description=Fotowoltaika Deye backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=grzegorz
+WorkingDirectory=/home/grzegorz/fotowoltaika/backend
+ExecStart=/home/grzegorz/fotowoltaika/backend/venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
