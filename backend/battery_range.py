@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from models import TelemetryRaw
 
 class BatteryRangeCalculator:
-    def __init__(self, battery_capacity_kwh: float = 10.0, reserve_soc: float = 20.0):
+    def __init__(self, battery_capacity_kwh: float = 16.0, reserve_soc: float = 20.0):
         self.battery_capacity_kwh = battery_capacity_kwh
         self.reserve_soc = reserve_soc  # Minimum SOC reserve % (20%, battery doesn't discharge below 20%)
 
@@ -39,9 +39,11 @@ class BatteryRangeCalculator:
         if recent_records:
             avg_load = sum(r.house_power for r in recent_records) / len(recent_records)
             avg_pv = sum((r.pv1_power + r.pv2_power) for r in recent_records) / len(recent_records)
+            avg_batt = sum(r.battery_power for r in recent_records) / len(recent_records)
         else:
             avg_load = house_power
             avg_pv = total_pv
+            avg_batt = battery_power
 
         current_soc_kwh = (soc / 100.0) * self.battery_capacity_kwh
         reserve_kwh = (self.reserve_soc / 100.0) * self.battery_capacity_kwh
@@ -96,7 +98,7 @@ class BatteryRangeCalculator:
             "usable_soc_kwh": round(usable_soc_kwh, 2),
             "house_power_w": house_power,
             "battery_power_w": battery_power,
-            "net_power_w": round(avg_load, 1),
+            "net_power_w": round(avg_batt, 1),
             "status": status,
             "estimated_hours_left": round(hours_left, 1),
             "estimated_range_formatted": range_str,

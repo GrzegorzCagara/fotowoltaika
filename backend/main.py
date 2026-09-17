@@ -1,7 +1,10 @@
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import asyncio
-from fastapi import FastAPI, Depends, HTTPException, Query
+import threading
+import time
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, Query
+from auth import verify_api_token
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from models import Base, TelemetryRaw, DailyEnergyStats
@@ -11,29 +14,47 @@ from advisor import NightChargingAdvisor
 from diagnostics import SystemDiagnostics
 from forecast import PVForecaster
 from battery_range import BatteryRangeCalculator
+from energy_prices import build_sales_snapshot, refresh_sales_data
 
 # Initialize database session
 engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+Base.metadata.create_all(bind=engine)
 SessionLocalMaker = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 calculator = G12WCalculator()
 advisor = NightChargingAdvisor()
-diagnostics = SystemDiagnostics(battery_capacity_kwh=10.0)
+diagnostics = SystemDiagnostics(battery_capacity_kwh=16.0)
 forecaster = PVForecaster()
-range_calculator = BatteryRangeCalculator(battery_capacity_kwh=10.0, reserve_soc=15.0)
+range_calculator = BatteryRangeCalculator(battery_capacity_kwh=16.0, reserve_soc=15.0)
 
 # Tariff rates (brutto PLN/kWh)
 RATE_T1 = 0.7221
 RATE_T2 = 0.5271
 RATE_G11 = 0.6189
 
+REFRESH_INTERVAL_S = 20 * 60
+
+def _sales_refresher_loop():
+    while True:
+        try:
+            db = SessionLocalMaker()
+            try:
+                refresh_sales_data(db)
+            finally:
+                db.close()
+        except Exception as exc:
+            print(f"energy-prices refresh failed: {exc}")
+        time.sleep(REFRESH_INTERVAL_S)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     collector = DeyeCollector()
     collector_task = asyncio.create_task(collector.run())
+    threading.Thread(target=_sales_refresher_loop, daemon=True).start()
     yield
     collector_task.cancel()
 
 app = FastAPI(title="Deye Local Monitor API", version="1.0.0", lifespan=lifespan)
+api = APIRouter(dependencies=[Depends(verify_api_token)])
 
 def get_db():
     db = SessionLocalMaker()
@@ -42,7 +63,92 @@ def get_db():
     finally:
         db.close()
 
-@app.get("/api/v1/live")
+# --- PV string (Południe/Zachód) energy integration from telemetry ---
+POLL_INTERVAL_S = 10  # fallback window when telemetry gaps are abnormal
+
+def _pv_energy_by_day(db, d_from, d_to):
+    """Integrate pv1/pv2 power (W) over time (trapezoid rule) and bucket by day."""
+    if d_from > d_to:
+        d_from, d_to = d_to, d_from
+    start = datetime.combine(d_from, datetime.min.time())
+    end = datetime.combine(d_to + timedelta(days=1), datetime.min.time())
+
+    rows = (
+        db.query(TelemetryRaw)
+        .filter(TelemetryRaw.timestamp >= start, TelemetryRaw.timestamp < end)
+        .order_by(TelemetryRaw.timestamp.asc())
+        .all()
+    )
+
+    days = {}
+    prev = None
+    for r in rows:
+        if prev is None:
+            prev = r
+            continue
+        gap = (r.timestamp - prev.timestamp).total_seconds()
+        if 0 < gap <= 600:
+            e1 = ((prev.pv1_power + r.pv1_power) / 2.0) * gap / 3600000.0
+            e2 = ((prev.pv2_power + r.pv2_power) / 2.0) * gap / 3600000.0
+            day = r.timestamp.date()
+            if day not in days:
+                days[day] = [0.0, 0.0]
+            days[day][0] += e1
+            days[day][1] += e2
+        prev = r
+    return days
+
+@api.get("/api/v1/stats/solar-strings")
+def get_solar_strings_stats(
+    from_date: str = Query(..., alias="from"),
+    to_date: str = Query(..., alias="to"),
+    db = Depends(get_db)
+):
+    try:
+        d_from = date.fromisoformat(from_date)
+        d_to = date.fromisoformat(to_date)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+
+    days = _pv_energy_by_day(db, d_from, d_to)
+    if not days:
+        return {
+            "from": from_date, "to": to_date,
+            "pv1_kwh": 0.0, "pv2_kwh": 0.0, "total_kwh": 0.0,
+            "pv1_pct": 0.0, "pv2_pct": 0.0, "days_included": 0, "series": []
+        }
+
+    total1 = round(sum(v[0] for v in days.values()), 2)
+    total2 = round(sum(v[1] for v in days.values()), 2)
+    total = round(total1 + total2, 2)
+
+    # Chart series: last up-to-60 days of the requested range (zeros allowed for continuity)
+    data_start = min(days)
+    series_first = max(data_start, d_to - timedelta(days=59))
+    series = []
+    cur = series_first
+    while cur <= d_to:
+        e1, e2 = days.get(cur, (0.0, 0.0))
+        series.append({
+            "date": cur.isoformat(),
+            "pv1_kwh": round(e1, 2),
+            "pv2_kwh": round(e2, 2)
+        })
+        cur += timedelta(days=1)
+
+    return {
+        "from": from_date,
+        "to": to_date,
+        "pv1_kwh": total1,
+        "pv2_kwh": total2,
+        "total_kwh": total,
+        "pv1_pct": round(total1 / total * 100.0, 1) if total > 0 else 0.0,
+        "pv2_pct": round(total2 / total * 100.0, 1) if total > 0 else 0.0,
+        "days_included": len(days),
+        "series": series
+    }
+
+@api.get("/api/v1/live")
 def get_live_data(db = Depends(get_db)):
     latest = db.query(TelemetryRaw).order_by(TelemetryRaw.timestamp.desc()).first()
     if not latest:
@@ -74,7 +180,7 @@ def get_live_data(db = Depends(get_db)):
         "tariff_zone": latest.tariff_zone
     }
 
-@app.get("/api/v1/stats/daily")
+@api.get("/api/v1/stats/daily")
 def get_daily_stats(date_str: str = Query(..., alias="date", description="Format YYYY-MM-DD"), db = Depends(get_db)):
     try:
         target_date = date.fromisoformat(date_str)
@@ -117,7 +223,7 @@ def get_daily_stats(date_str: str = Query(..., alias="date", description="Format
         "today_savings_pln": round(total_day_savings, 2)
     }
 
-@app.get("/api/v1/stats/summary")
+@api.get("/api/v1/stats/summary")
 def get_summary_stats(
     from_date: str = Query(..., alias="from"),
     to_date: str = Query(..., alias="to"),
@@ -166,7 +272,7 @@ def get_summary_stats(
         "period_savings_pln": round(total_period_savings, 2)
     }
 
-@app.get("/api/v1/battery/efficiency")
+@api.get("/api/v1/battery/efficiency")
 def get_battery_efficiency_stats(
     from_date: str = Query(None, alias="from"),
     to_date: str = Query(None, alias="to"),
@@ -195,13 +301,13 @@ def get_battery_efficiency_stats(
         "records_count": len(records)
     }
 
-@app.get("/api/v1/advisor")
+@api.get("/api/v1/advisor")
 def get_night_advisor(db = Depends(get_db)):
     latest = db.query(TelemetryRaw).order_by(TelemetryRaw.timestamp.desc()).first()
     soc = latest.soc if latest else 50.0
     return advisor.get_advice(soc)
 
-@app.get("/api/v1/diagnostics")
+@api.get("/api/v1/diagnostics")
 def get_system_diagnostics(db = Depends(get_db)):
     latest = db.query(TelemetryRaw).order_by(TelemetryRaw.timestamp.desc()).first()
     total_discharge = sum(r.battery_discharge_kwh for r in db.query(DailyEnergyStats).all())
@@ -216,15 +322,15 @@ def get_system_diagnostics(db = Depends(get_db)):
     report = diagnostics.analyze_telemetry(telemetry_dict, total_discharge)
     return report
 
-@app.get("/api/v1/forecast")
+@api.get("/api/v1/forecast")
 def get_pv_forecast():
     return forecaster.get_forecast()
 
-@app.get("/api/v1/battery/range")
+@api.get("/api/v1/battery/range")
 def get_battery_range(db = Depends(get_db)):
     return range_calculator.calculate_range(db)
 
-@app.get("/api/v1/self-sufficiency")
+@api.get("/api/v1/self-sufficiency")
 def get_self_sufficiency(db = Depends(get_db)):
     records = db.query(DailyEnergyStats).order_by(DailyEnergyStats.date.desc()).all()
     
@@ -292,7 +398,11 @@ def get_self_sufficiency(db = Depends(get_db)):
         "last_7_days": last_7_days
     }
 
-@app.get("/api/v1/alerts")
+@api.get("/api/v1/energy-sales")
+def get_energy_sales(db = Depends(get_db)):
+    return build_sales_snapshot(db)
+
+@api.get("/api/v1/alerts")
 def get_system_alerts(db = Depends(get_db)):
     latest = db.query(TelemetryRaw).order_by(TelemetryRaw.timestamp.desc()).first()
     alerts = []
@@ -320,6 +430,8 @@ def get_system_alerts(db = Depends(get_db)):
                 "type": "error"
             })
     return {"alerts": alerts}
+
+app.include_router(api)
 
 if __name__ == "__main__":
     import uvicorn

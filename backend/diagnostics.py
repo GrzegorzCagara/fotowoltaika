@@ -1,5 +1,5 @@
 class SystemDiagnostics:
-    def __init__(self, battery_capacity_kwh=10.0):
+    def __init__(self, battery_capacity_kwh=16.0):
         self.battery_capacity_kwh = battery_capacity_kwh
 
     def analyze_telemetry(self, telemetry_data, cumulative_discharge_kwh=0.0):

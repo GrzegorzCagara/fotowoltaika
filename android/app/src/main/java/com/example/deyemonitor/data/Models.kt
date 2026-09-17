@@ -134,3 +134,58 @@ data class BatteryRangeResponse(
     @SerializedName("solar_hours_to_full") val solarHoursToFull: Double,
     @SerializedName("solar_charging_rate_w") val solarChargingRateW: Double
 )
+
+data class SolarStringDay(
+    val date: String,
+    @SerializedName("pv1_kwh") val pv1Kwh: Double,
+    @SerializedName("pv2_kwh") val pv2Kwh: Double
+)
+
+data class SolarStringsResponse(
+    val from: String,
+    val to: String,
+    @SerializedName("pv1_kwh") val pv1Kwh: Double,
+    @SerializedName("pv2_kwh") val pv2Kwh: Double,
+    @SerializedName("total_kwh") val totalKwh: Double,
+    @SerializedName("pv1_pct") val pv1Pct: Double,
+    @SerializedName("pv2_pct") val pv2Pct: Double,
+    @SerializedName("days_included") val daysIncluded: Int,
+    val series: List<SolarStringDay>
+)
+
+data class HourPrice(
+    val time: String,
+    @SerializedName("price_pln_per_kwh") val pricePlnPerKwh: Double
+)
+
+data class SalesDayItem(
+    val date: String,
+    @SerializedName("export_kwh") val exportKwh: Double,
+    @SerializedName("revenue_pln") val revenuePln: Double
+)
+
+data class SalesPeriod(
+    val kwh: Double,
+    val pln: Double
+)
+
+data class PriceAlert(
+    val day: String,
+    val label: String,
+    val ranges: List<String>,
+    val negative: Boolean,
+    @SerializedName("min_price") val minPrice: Double,
+    val message: String
+)
+
+data class EnergySalesResponse(
+    val source: String,
+    @SerializedName("generated_at") val generatedAt: String,
+    val prices: List<HourPrice>,
+    val daily: List<SalesDayItem>,
+    val today: SalesPeriod,
+    val month: SalesPeriod,
+    val year: SalesPeriod,
+    val total: SalesPeriod,
+    val alerts: List<PriceAlert>
+)

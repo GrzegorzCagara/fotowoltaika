@@ -30,3 +30,22 @@ class DailyEnergyStats(Base):
     grid_import_t1_kwh = Column(Float, default=0.0)
     grid_import_t2_kwh = Column(Float, default=0.0)
     house_consumption_kwh = Column(Float, default=0.0)
+
+
+class HourlyPrice(Base):
+    __tablename__ = "hourly_prices"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    trade_date = Column(Date, index=True)
+    hour = Column(Integer)            # 0-23 local delivery hour
+    price_pln_per_kwh = Column(Float)
+    source = Column(String(20), default="TGE RDN")  # "TGE RDN" or "demo"
+
+
+class HourlyExport(Base):
+    __tablename__ = "hourly_exports"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    trade_date = Column(Date, index=True)
+    hour = Column(Integer)
+    export_kwh = Column(Float, default=0.0)

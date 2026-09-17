@@ -34,11 +34,22 @@ class NightChargingAdvisor:
         is_sunny = uv_max > 3.5
 
         if is_sunny:
-            recommendation = "Nie ładuj baterii z sieci w T2, słońce uzupełni ją rano za darmo."
-            should_charge = False
+            if current_soc >= 90.0:
+                recommendation = "Bateria jest niemal pełna — słońce dokończy uzupełnianie za darmo."
+                should_charge = False
+            elif current_soc >= 35.0:
+                recommendation = "Nie ładuj baterii z sieci w T2, słońce uzupełni ją rano za darmo."
+                should_charge = False
+            else:
+                recommendation = "Bateria jest niska, ale jutro ma być słonecznie — jeśli możesz, poczekaj na słońce."
+                should_charge = False
         else:
-            recommendation = "Doładuj akumulator z sieci w strefie T2 (prognoza zachmurzenia/niskiego nasłonecznienia)."
-            should_charge = True
+            if current_soc >= 90.0:
+                recommendation = "Bateria jest już niemal pełna — dalsze ładowanie nie jest potrzebne."
+                should_charge = False
+            else:
+                recommendation = "Doładuj akumulator z sieci w strefie T2 (prognoza zachmurzenia/niskiego nasłonecznienia)."
+                should_charge = True
 
         return {
             "should_charge": should_charge,

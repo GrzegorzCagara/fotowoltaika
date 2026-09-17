@@ -5,3 +5,4 @@ sqlalchemy==2.0.28
 holidays==0.45
 pydantic==2.6.4
 requests==2.31.0
+tzdata==2025.1

@@ -1,5 +1,7 @@
 package com.example.deyemonitor.data
 
+import android.os.Build
+import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.GET
@@ -17,6 +19,12 @@ interface ApiService {
         @Query("from") fromDate: String,
         @Query("to") toDate: String
     ): SummaryStats
+
+    @GET("api/v1/stats/solar-strings")
+    suspend fun getSolarStrings(
+        @Query("from") fromDate: String,
+        @Query("to") toDate: String
+    ): SolarStringsResponse
 
     @GET("api/v1/advisor")
     suspend fun getAdvisor(): AdvisorResponse
@@ -42,12 +50,43 @@ interface ApiService {
     @GET("api/v1/battery/range")
     suspend fun getBatteryRange(): BatteryRangeResponse
 
+    @GET("api/v1/energy-sales")
+    suspend fun getEnergySales(): EnergySalesResponse
+
     companion object {
-        private const val BASE_URL = "http://10.0.2.2:8000/"
+        private const val DEVICE_LAN_IP = "192.168.1.199"
+        private const val PORT = 8000
+        private const val USE_REMOTE_URL = false
+        private const val REMOTE_URL = "https://MACHINE.TAILNET.ts.net/"
+        private const val API_TOKEN = "rGveMJ0HIZVeldP3kU0T8QA3xQuu8zGDHrHoqprzJBw="
+
+        private val isEmulator: Boolean =
+            Build.FINGERPRINT.startsWith("generic") ||
+                Build.FINGERPRINT.contains("emulator") ||
+                Build.PRODUCT.contains("sdk") ||
+                Build.MODEL.contains("Emulator") ||
+                Build.MODEL.contains("Android SDK")
+
+        private val BASE_URL: String = when {
+            USE_REMOTE_URL -> REMOTE_URL
+            isEmulator -> "http://10.0.2.2:$PORT/"
+            else -> "http://$DEVICE_LAN_IP:$PORT/"
+        }
+
+        private val authClient: OkHttpClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val request = chain.request()
+                    .newBuilder()
+                    .header("Authorization", "Bearer $API_TOKEN")
+                    .build()
+                chain.proceed(request)
+            }
+            .build()
 
         fun create(): ApiService {
             return Retrofit.Builder()
                 .baseUrl(BASE_URL)
+                .client(authClient)
                 .addConverterFactory(GsonConverterFactory.create())
                 .build()
                 .create(ApiService::class.java)

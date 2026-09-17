@@ -8,9 +8,11 @@ import com.example.deyemonitor.data.AlertItem
 import com.example.deyemonitor.data.BatteryRangeResponse
 import com.example.deyemonitor.data.DailyStats
 import com.example.deyemonitor.data.DiagnosticsResponse
+import com.example.deyemonitor.data.EnergySalesResponse
 import com.example.deyemonitor.data.ForecastResponse
 import com.example.deyemonitor.data.LiveStatus
 import com.example.deyemonitor.data.SelfSufficiencyResponse
+import com.example.deyemonitor.data.SolarStringsResponse
 import com.example.deyemonitor.data.SummaryStats
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +51,23 @@ class MainViewModel : ViewModel() {
     private val _batteryRange = MutableStateFlow<BatteryRangeResponse?>(null)
     val batteryRange: StateFlow<BatteryRangeResponse?> = _batteryRange.asStateFlow()
 
+    private val _solarStrings = MutableStateFlow<SolarStringsResponse?>(null)
+    val solarStrings: StateFlow<SolarStringsResponse?> = _solarStrings.asStateFlow()
+
+    private val _energySales = MutableStateFlow<EnergySalesResponse?>(null)
+    val energySales: StateFlow<EnergySalesResponse?> = _energySales.asStateFlow()
+
+    private val _salesLoading = MutableStateFlow(true)
+    val salesLoading: StateFlow<Boolean> = _salesLoading.asStateFlow()
+
+    private val _salesError = MutableStateFlow<String?>(null)
+    val salesError: StateFlow<String?> = _salesError.asStateFlow()
+
+    private var summaryFrom = ""
+    private var summaryTo = ""
+    private var solarFrom = ""
+    private var solarTo = ""
+
     init {
         startLivePolling()
         val today = LocalDate.now()
@@ -61,6 +80,35 @@ class MainViewModel : ViewModel() {
         loadForecast()
         loadSelfSufficiency()
         loadBatteryRange()
+        loadSolarStrings("2000-01-01", today.toString())
+        loadEnergySales()
+        startEnergySalesPolling()
+        startBackgroundRefresh()
+    }
+
+    private fun startBackgroundRefresh() {
+        viewModelScope.launch {
+            while (true) {
+                delay(60 * 1000L)
+                val today = LocalDate.now().toString()
+                loadDailyStats(today)
+                if (summaryFrom.isNotEmpty()) loadSummaryStats(summaryFrom, summaryTo)
+                loadAdvisor()
+                loadDiagnostics()
+                loadForecast()
+                loadSelfSufficiency()
+                if (solarFrom.isNotEmpty()) loadSolarStrings(solarFrom, solarTo)
+            }
+        }
+    }
+
+    private fun startEnergySalesPolling() {
+        viewModelScope.launch {
+            while (true) {
+                delay(10 * 60 * 1000L)
+                loadEnergySales()
+            }
+        }
     }
 
     private fun startLivePolling() {
@@ -89,6 +137,8 @@ class MainViewModel : ViewModel() {
     }
 
     fun loadSummaryStats(from: String, to: String) {
+        summaryFrom = from
+        summaryTo = to
         viewModelScope.launch {
             try {
                 _summaryStats.value = apiService.getSummaryStats(from, to)
@@ -144,6 +194,32 @@ class MainViewModel : ViewModel() {
                 _batteryRange.value = apiService.getBatteryRange()
             } catch (e: Exception) {
                 // Handle error
+            }
+        }
+    }
+
+    fun loadSolarStrings(from: String, to: String) {
+        solarFrom = from
+        solarTo = to
+        viewModelScope.launch {
+            try {
+                _solarStrings.value = apiService.getSolarStrings(from, to)
+            } catch (e: Exception) {
+                // Handle error
+            }
+        }
+    }
+
+    fun loadEnergySales() {
+        viewModelScope.launch {
+            _salesLoading.value = true
+            _salesError.value = null
+            try {
+                _energySales.value = apiService.getEnergySales()
+            } catch (e: Exception) {
+                _salesError.value = e.message ?: "Błąd połączenia z serwerem"
+            } finally {
+                _salesLoading.value = false
             }
         }
     }

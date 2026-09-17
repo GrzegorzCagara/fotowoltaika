@@ -145,7 +145,7 @@ class DeyeCollector:
             )
             reg_540 = client.read_holding_registers(register_addr=540, quantity=1)
             reg_586_590 = client.read_holding_registers(register_addr=586, quantity=5)
-            reg_619 = client.read_holding_registers(register_addr=619, quantity=1)
+            reg_625 = client.read_holding_registers(register_addr=625, quantity=1)
             reg_653 = client.read_holding_registers(register_addr=653, quantity=1)
             reg_672_673 = client.read_holding_registers(register_addr=672, quantity=2)
 
@@ -165,11 +165,11 @@ class DeyeCollector:
             pv1_power = float(reg_672_673[0])
             pv2_power = float(reg_672_673[1])
 
-            total_pv = pv1_power + pv2_power
-            # Strict energy conservation balance: House = PV + Grid + Battery
-            # Therefore: Grid Power = House Power - Total PV - Battery Power
-            # (+ battery_power means discharging, supplying power; - means charging)
-            grid_power = house_power - total_pv - battery_power
+            # Grid power is read directly from the inverter (register 625,
+            # signed: >0 = import, <0 = export). The previous formula
+            # house_power - pv - battery_power attributed inverter conversion
+            # losses/standby consumption to grid as a false "export".
+            grid_power = float(to_signed_16(reg_625[0]))
 
             return {
                 "soc": float(soc),

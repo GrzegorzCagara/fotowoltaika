@@ -1,0 +1,31 @@
+# Secrets
+backend/.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+venv/
+.venv/
+deye-env/
+dEye-env/
+
+# Dane / bazy
+*.db
+*.sqlite3
+
+# Logi
+*.log
+logs/
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+
+# Node (opencode)
+.opencode/node_modules/
+node_modules/
