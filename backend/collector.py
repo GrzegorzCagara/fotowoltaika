@@ -185,7 +185,8 @@ class DeyeCollector:
 
             l1 = l2 = l3 = None
             try:
-                reg_v = client.read_holding_registers(register_addr=600, quantity=3)
+                # Grid phase voltages L1/L2/L3 = registers 598/599/600 (0.1 V)
+                reg_v = client.read_holding_registers(register_addr=598, quantity=3)
                 if reg_v and len(reg_v) >= 3:
                     vals = [to_signed_16(v) / 10.0 for v in reg_v[:3]]
                     l1 = vals[0] if 150.0 <= vals[0] <= 300.0 else None
