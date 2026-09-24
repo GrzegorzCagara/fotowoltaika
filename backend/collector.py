@@ -6,6 +6,7 @@ from sqlalchemy.orm import sessionmaker
 from pysolarmanv5 import PySolarmanV5
 from models import Base, TelemetryRaw, DailyEnergyStats
 from g12w_calculator import G12WCalculator
+from battery_health import BatteryHealthTracker, track_sample
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("DeyeCollector")
@@ -28,8 +29,9 @@ def to_signed_16(val: int) -> int:
     return val
 
 class DeyeCollector:
-    def __init__(self):
+    def __init__(self, health_tracker=None):
         Base.metadata.create_all(bind=engine)
+        self.health_tracker = health_tracker or BatteryHealthTracker(battery_capacity_kwh=16.0)
         with engine.connect() as conn:
             result = conn.execute(text("PRAGMA table_info(telemetry_raw)"))
             columns = [row[1] for row in result.fetchall()]
@@ -136,6 +138,8 @@ class DeyeCollector:
                         session.commit()
 
                         self.update_daily_stats(session, now, data, zone, elapsed)
+                        track_sample(session, self.health_tracker, now,
+                                     data["battery_power"], data["battery_temp"], elapsed)
                     finally:
                         session.close()
 

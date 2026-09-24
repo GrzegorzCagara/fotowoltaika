@@ -19,6 +19,7 @@ from battery_range import BatteryRangeCalculator
 from equipment import build_voltage_snapshot
 from energy_prices import build_sales_snapshot, refresh_sales_data
 from report import build_report_pdf
+from battery_health import BatteryHealthTracker, backfill_battery_health
 
 # Initialize database session
 engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
@@ -29,6 +30,11 @@ advisor = NightChargingAdvisor()
 diagnostics = SystemDiagnostics(battery_capacity_kwh=16.0)
 forecaster = PVForecaster()
 range_calculator = BatteryRangeCalculator(battery_capacity_kwh=16.0, reserve_soc=15.0)
+health_tracker = BatteryHealthTracker(
+    capacity_kwh=16.0,
+    nominal_cycles=6000,
+    eol_soh_pct=80.0
+)
 
 # Tariff rates (brutto PLN/kWh)
 RATE_T1 = 0.7221
@@ -128,9 +134,20 @@ def _sales_refresher_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    collector = DeyeCollector()
+    def run_backfill():
+        try:
+            db = SessionLocalMaker()
+            try:
+                backfill_battery_health(db, health_tracker)
+            finally:
+                db.close()
+        except Exception as exc:
+            print(f"battery health backfill failed: {exc}")
+
+    collector = DeyeCollector(health_tracker=health_tracker)
     collector_task = asyncio.create_task(collector.run())
     threading.Thread(target=_sales_refresher_loop, daemon=True).start()
+    threading.Thread(target=run_backfill, daemon=True).start()
     yield
     collector_task.cancel()
 
@@ -415,6 +432,52 @@ def get_battery_efficiency_stats(
         "battery_efficiency_pct": efficiency,
         "battery_losses_kwh": losses,
         "records_count": len(records)
+    }
+
+@api.get("/api/v1/battery/health")
+def get_battery_health(db = Depends(get_db)):
+    rows = db.query(DailyBatteryHealth).order_by(DailyBatteryHealth.date.asc()).all()
+
+    total_discharged = sum(r.discharge_kwh for r in rows)
+    total_weighted = sum(r.weighted_discharge_kwh for r in rows)
+    actual_cycles = total_discharged / health_tracker.capacity_kwh if health_tracker.capacity_kwh else 0.0
+    weighted_cycles = total_weighted / health_tracker.capacity_kwh if health_tracker.capacity_kwh else 0.0
+    soh = health_tracker.soh_for(total_weighted)
+
+    harsh = {
+        "low_temp_min": round(sum(r.minutes_temp_low for r in rows), 1),
+        "high_temp_min": round(sum(r.minutes_temp_high for r in rows), 1),
+        "charge_cold_min": round(sum(r.minutes_charge_cold for r in rows), 1),
+        "high_crate_min": round(sum(r.minutes_high_crate for r in rows), 1),
+    }
+
+    cum_weighted = 0.0
+    daily = []
+    for r in rows[-90:]:
+        cum_weighted += r.weighted_discharge_kwh
+        daily.append({
+            "date": r.date.isoformat(),
+            "discharge_kwh": round(r.discharge_kwh or 0.0, 2),
+            "weighted_kwh": round(r.weighted_discharge_kwh or 0.0, 2),
+            "soh_percent": round(health_tracker.soh_for(cum_weighted), 2),
+            "low_temp_min": round(r.minutes_temp_low or 0.0, 1),
+            "high_temp_min": round(r.minutes_temp_high or 0.0, 1),
+            "charge_cold_min": round(r.minutes_charge_cold or 0.0, 1),
+            "high_crate_min": round(r.minutes_high_crate or 0.0, 1),
+            "temp_min": round(r.temp_min or 0.0, 1),
+            "temp_max": round(r.temp_max or 0.0, 1),
+            "temp_avg": round((r.temp_sum or 0.0) / r.temp_samples, 1) if r.temp_samples else None,
+        })
+
+    return {
+        "capacity_kwh": float(health_tracker.capacity_kwh),
+        "total_discharged_kwh": round(total_discharged, 2),
+        "weighted_discharged_kwh": round(total_weighted, 2),
+        "actual_cycles": round(actual_cycles, 2),
+        "weighted_cycles": round(weighted_cycles, 2),
+        "estimated_soh_percent": round(soh, 2),
+        "harsh": harsh,
+        "daily": daily,
     }
 
 @api.get("/api/v1/advisor")

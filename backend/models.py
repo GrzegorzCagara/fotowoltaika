@@ -52,3 +52,19 @@ class HourlyExport(Base):
     trade_date = Column(Date, index=True)
     hour = Column(Integer)
     export_kwh = Column(Float, default=0.0)
+
+
+class DailyBatteryHealth(Base):
+    __tablename__ = "daily_battery_health"
+
+    date = Column(Date, primary_key=True)
+    discharge_kwh = Column(Float, default=0.0)          # raw DC discharge energy
+    weighted_discharge_kwh = Column(Float, default=0.0) # stress-corrected (k_temp * k_crate)
+    minutes_temp_low = Column(Float, default=0.0)       # cell temp < 12 °C
+    minutes_temp_high = Column(Float, default=0.0)      # cell temp > 40 °C
+    minutes_charge_cold = Column(Float, default=0.0)    # charging while cell temp < 10 °C
+    minutes_high_crate = Column(Float, default=0.0)     # |power| > 0.8C
+    temp_min = Column(Float, default=25.0)              # °C
+    temp_max = Column(Float, default=25.0)              # °C
+    temp_samples = Column(Integer, default=0)
+    temp_sum = Column(Float, default=0.0)               # for average temp
