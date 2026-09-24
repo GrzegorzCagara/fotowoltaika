@@ -5,6 +5,7 @@ import asyncio
 import threading
 import time
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from auth import verify_api_token
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -17,6 +18,7 @@ from forecast import PVForecaster
 from battery_range import BatteryRangeCalculator
 from equipment import build_voltage_snapshot
 from energy_prices import build_sales_snapshot, refresh_sales_data
+from report import build_report_pdf
 
 # Initialize database session
 engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
@@ -302,18 +304,8 @@ def get_daily_stats(date_str: str = Query(..., alias="date", description="Format
         "today_savings_pln": round(total_day_savings, 2)
     }
 
-@api.get("/api/v1/stats/summary")
-def get_summary_stats(
-    from_date: str = Query(..., alias="from"),
-    to_date: str = Query(..., alias="to"),
-    db = Depends(get_db)
-):
-    try:
-        d_from = date.fromisoformat(from_date)
-        d_to = date.fromisoformat(to_date)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
-
+def _compute_summary(db, d_from, d_to):
+    """Aggregate DailyEnergyStats over a range (shared by summary + PDF)."""
     records = db.query(DailyEnergyStats).filter(DailyEnergyStats.date >= d_from, DailyEnergyStats.date <= d_to).all()
 
     pv = sum(r.pv_kwh for r in records)
@@ -336,8 +328,8 @@ def get_summary_stats(
     total_period_savings = savings_vs_g11 + pv_savings
 
     return {
-        "from": from_date,
-        "to": to_date,
+        "from": d_from.isoformat(),
+        "to": d_to.isoformat(),
         "pv_kwh": pv,
         "battery_charge_kwh": bat_ch,
         "battery_discharge_kwh": bat_dch,
@@ -351,6 +343,45 @@ def get_summary_stats(
         "cost_g11_pln": round(cost_g11, 2),
         "period_savings_pln": round(total_period_savings, 2)
     }
+
+
+@api.get("/api/v1/stats/summary")
+def get_summary_stats(
+    from_date: str = Query(..., alias="from"),
+    to_date: str = Query(..., alias="to"),
+    db = Depends(get_db)
+):
+    try:
+        d_from = date.fromisoformat(from_date)
+        d_to = date.fromisoformat(to_date)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+
+    return _compute_summary(db, d_from, d_to)
+
+
+@api.get("/api/v1/report/pdf")
+def download_report_pdf(
+    from_date: str = Query(..., alias="from"),
+    to_date: str = Query(..., alias="to"),
+    db = Depends(get_db)
+):
+    try:
+        d_from = date.fromisoformat(from_date)
+        d_to = date.fromisoformat(to_date)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+
+    summary = _compute_summary(db, d_from, d_to)
+    sales = build_sales_snapshot(db)
+    pdf = build_report_pdf(summary, sales)
+
+    filename = f"raport_{from_date}_{to_date}.pdf"
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+    )
 
 @api.get("/api/v1/battery/efficiency")
 def get_battery_efficiency_stats(
