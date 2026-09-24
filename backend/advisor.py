@@ -37,9 +37,11 @@ class NightChargingAdvisor:
                 uv = 5.0
             next_production = None
             high_production = uv > 3.5
+            low_production = uv <= 2.5
         else:
             next_production = pv_tomorrow
-            high_production = pv_tomorrow >= 20.0  # kWh, ~12 kWp array
+            high_production = pv_tomorrow >= 18.0   # kWh: clearly sunny day
+            low_production = pv_tomorrow < 10.0     # kWh: very cloudy day
 
         def sunny_note(prefix):
             pv_str = f"~{next_production} kWh" if next_production is not None else "dużo"
@@ -57,7 +59,7 @@ class NightChargingAdvisor:
                 recommendation = sunny_note(
                     "Bateria niska, ale jutro słonecznie ({pv}) — poczekaj na PV zamiast kupować prąd w nocy.")
                 should_charge = False
-        else:
+        elif low_production:
             if current_soc >= 90.0:
                 recommendation = "Bateria niemal pełna — dalsze ładowanie nie jest potrzebne."
                 should_charge = False
@@ -65,6 +67,18 @@ class NightChargingAdvisor:
                 recommendation = sunny_note(
                     "Jutro słońca mało ({pv}) — doładuj baterię z sieci w nocnej strefie T2 (od 22:00).")
                 should_charge = True
+        else:
+            if current_soc >= 90.0:
+                recommendation = "Bateria niemal pełna — dalsze ładowanie nie jest potrzebne."
+                should_charge = False
+            elif current_soc < 35.0:
+                recommendation = sunny_note(
+                    "Jutro produkcja umiarkowana ({pv}) — przy niskim SOC doładuj w nocnej T2 do ~50%.")
+                should_charge = True
+            else:
+                recommendation = sunny_note(
+                    "Jutro produkcja umiarkowana ({pv}) — zostaw miejsce w baterii na PV, nie ładuj z sieci.")
+                should_charge = False
 
         return {
             "should_charge": should_charge,
