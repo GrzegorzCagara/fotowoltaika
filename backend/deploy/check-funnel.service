@@ -1,0 +1,7 @@
+[Unit]
+Description=Fotowoltaika funnel health check
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 /home/grzegorz/fotowoltaika/backend/deploy/check_funnel.py

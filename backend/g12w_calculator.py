@@ -22,11 +22,13 @@ class G12WCalculator:
             return "T2"
 
         # Workday rules for T2:
-        # 22:00 to 06:00 (22.0 <= hour or hour < 6.0)
-        # 13:00 to 15:00 (13.0 <= time_val < 15.0)
+        # night 22:00-06:00 (year-round), plus an afternoon window that is
+        # seasonal: summer (Apr-Sep) 15:00-17:00, winter (Oct-Mar) 13:00-15:00.
         if time_val >= 22.0 or time_val < 6.0:
             return "T2"
-        if 13.0 <= time_val < 15.0:
+        is_summer = 4 <= dt.month <= 9
+        afternoon_start, afternoon_end = (15.0, 17.0) if is_summer else (13.0, 15.0)
+        if afternoon_start <= time_val < afternoon_end:
             return "T2"
 
         # Otherwise T1

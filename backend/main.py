@@ -37,7 +37,8 @@ RATE_G11 = 0.6189
 BATTERY_CAPACITY_KWH = 16.0
 BATTERY_RESERVE_SOC = 15.0
 USABLE_BATTERY_KWH = BATTERY_CAPACITY_KWH * (1.0 - BATTERY_RESERVE_SOC / 100.0)
-N_DIS = 0.92  # estimated discharge efficiency of battery+inverter applied to SOC delta
+ETA_CH = 0.96  # estimated charger AC->DC efficiency (charging losses)
+ETA_DIS = 0.92  # estimated discharge DC->AC efficiency (discharge losses)
 
 REFRESH_INTERVAL_S = 20 * 60
 
@@ -82,23 +83,28 @@ def _soc_at(db, local_dt):
     return row.soc if row else None
 
 def _battery_efficiency(records, soc_start, soc_end):
-    """SOC-corrected AC-to-AC battery efficiency (PCT).
+    """Real AC-to-AC round-trip battery efficiency corrected for SOC drift.
 
-    n = (E_out + (SoC_end - SoC_start) * C_usable * n_dis) / E_in
-    Sums AC-side energy reported by the inverter (before inverter losses);
-    the SOC delta settles part-period charge/discharge so a single day does not
-    look unrealistic (e.g. 62% just because the battery started already charged).
-    Falls back to E_out / E_in when boundary SOC is unavailable.
+    The inverter reports battery energy at the DC terminals, so naive
+    E_out/E_in (e.g. 83.8/86.4 = 97%) overstates the real round trip.
+    Rebuild the AC-side balance first (charge through a ~96% charger,
+    discharge through a ~92% inverter), then apply the SOC-corrected formula
+
+        n = (E_out_ac + dSOC * C_usable * eta_dis) / E_in_ac
+
+    Real AC-to-AC lands around 80-88%, not 97-100%.
     """
     e_in = sum(r.battery_charge_kwh for r in records)
     e_out = sum(r.battery_discharge_kwh for r in records)
     if e_in <= 0:
         return 0.0, e_in, e_out
+    e_in_ac = e_in / ETA_CH
+    e_out_ac = e_out * ETA_DIS
     if soc_start is None or soc_end is None:
-        eff = (e_out / e_in) * 100.0
+        eff = (e_out_ac / e_in_ac) * 100.0
     else:
-        corr = (soc_end - soc_start) * USABLE_BATTERY_KWH * N_DIS
-        eff = ((e_out + corr) / e_in) * 100.0
+        corr = (soc_end - soc_start) * USABLE_BATTERY_KWH * ETA_DIS
+        eff = ((e_out_ac + corr) / e_in_ac) * 100.0
     return round(min(100.0, max(0.0, eff)), 1), e_in, e_out
 
 def _boundary_soc(db, d_from, d_to):

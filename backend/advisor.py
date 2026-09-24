@@ -1,59 +1,74 @@
-import requests
 from datetime import datetime, timedelta
+from forecast import PVForecaster
 
 class NightChargingAdvisor:
-    def __init__(self, lat=51.2465, lon=22.5684): # Default Lublin coordinates
+    def __init__(self, lat=51.2465, lon=22.5684):  # Default Lublin coordinates
         self.lat = lat
         self.lon = lon
+        self.forecaster = PVForecaster(lat, lon)
 
-    def get_tomorrow_forecast(self):
+    def get_tomorrow_pv_kwh(self):
+        """Estimated PV yield (kWh) for tomorrow, or None when unavailable."""
         try:
             tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
-            url = f"https://api.open-meteo.com/v1/forecast?latitude={self.lat}&longitude={self.lon}&daily=uv_index_max,precipitation_sum&timezone=auto"
-            response = requests.get(url, timeout=5)
-            if response.status_code == 200:
-                data = response.json()
-                daily = data.get("daily", {})
-                times = daily.get("time", [])
-                uv_indexes = daily.get("uv_index_max", [])
-                
-                if tomorrow in times:
-                    idx = times.index(tomorrow)
-                    uv_max = uv_indexes[idx] if idx < len(uv_indexes) else 5.0
-                    return {"uv_max": uv_max, "success": True}
+            fc = self.forecaster.get_forecast()
+            if not fc.get("success"):
+                return None
+            hours = [h for h in fc["hourly_forecast"] if h["time"].startswith(tomorrow)]
+            if not hours:
+                return None
+            return round(sum(h["forecast_total_w"] for h in hours) / 1000.0, 1)
         except Exception as e:
-            print(f"Weather fetch error: {e}")
-        
-        return {"uv_max": 5.0, "success": False} # Default optimistic if offline
+            print(f"PV forecast error: {e}")
+            return None
 
     def get_advice(self, current_soc: float) -> dict:
-        forecast = self.get_tomorrow_forecast()
-        uv_max = forecast["uv_max"]
+        pv_tomorrow = self.get_tomorrow_pv_kwh()
 
-        # Decision logic: if UV index max is high (> 3.5), tomorrow is sunny.
-        is_sunny = uv_max > 3.5
+        if pv_tomorrow is None:
+            # Fallback: UV index as a crude sunny/cloudy proxy.
+            url = (f"https://api.open-meteo.com/v1/forecast?latitude={self.lat}"
+                   f"&longitude={self.lon}&daily=uv_index_max&timezone=auto")
+            try:
+                import requests
+                resp = requests.get(url, timeout=5).json()
+                uv = resp.get("daily", {}).get("uv_index_max", [5.0])[1]
+            except Exception:
+                uv = 5.0
+            next_production = None
+            high_production = uv > 3.5
+        else:
+            next_production = pv_tomorrow
+            high_production = pv_tomorrow >= 20.0  # kWh, ~12 kWp array
 
-        if is_sunny:
+        def sunny_note(prefix):
+            pv_str = f"~{next_production} kWh" if next_production is not None else "dużo"
+            return prefix.format(pv=pv_str)
+
+        if high_production:
             if current_soc >= 90.0:
-                recommendation = "Bateria jest niemal pełna — słońce dokończy uzupełnianie za darmo."
+                recommendation = "Bateria niemal pełna — słońce dokończy uzupełnianie za darmo."
                 should_charge = False
-            elif current_soc >= 35.0:
-                recommendation = "Nie ładuj baterii z sieci w T2, słońce uzupełni ją rano za darmo."
+            elif current_soc >= 40.0:
+                recommendation = sunny_note(
+                    "Jutro słońce ({pv}) — nie ładuj z sieci w nocy, PV naładuje magazyn za darmo.")
                 should_charge = False
             else:
-                recommendation = "Bateria jest niska, ale jutro ma być słonecznie — jeśli możesz, poczekaj na słońce."
+                recommendation = sunny_note(
+                    "Bateria niska, ale jutro słonecznie ({pv}) — poczekaj na PV zamiast kupować prąd w nocy.")
                 should_charge = False
         else:
             if current_soc >= 90.0:
-                recommendation = "Bateria jest już niemal pełna — dalsze ładowanie nie jest potrzebne."
+                recommendation = "Bateria niemal pełna — dalsze ładowanie nie jest potrzebne."
                 should_charge = False
             else:
-                recommendation = "Doładuj akumulator z sieci w strefie T2 (prognoza zachmurzenia/niskiego nasłonecznienia)."
+                recommendation = sunny_note(
+                    "Jutro słońca mało ({pv}) — doładuj baterię z sieci w nocnej strefie T2 (od 22:00).")
                 should_charge = True
 
         return {
             "should_charge": should_charge,
             "recommendation": recommendation,
-            "tomorrow_uv_max": uv_max,
+            "tomorrow_pv_kwh": next_production,
             "current_soc": current_soc
         }
