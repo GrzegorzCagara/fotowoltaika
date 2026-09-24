@@ -43,6 +43,15 @@ class DeyeCollector:
                 if "tariff_zone" not in columns:
                     conn.execute(text("ALTER TABLE telemetry_raw ADD COLUMN tariff_zone VARCHAR(10) DEFAULT 'T2'"))
                     conn.commit()
+                if "l1_voltage" not in columns:
+                    conn.execute(text("ALTER TABLE telemetry_raw ADD COLUMN l1_voltage FLOAT"))
+                    conn.commit()
+                if "l2_voltage" not in columns:
+                    conn.execute(text("ALTER TABLE telemetry_raw ADD COLUMN l2_voltage FLOAT"))
+                    conn.commit()
+                if "l3_voltage" not in columns:
+                    conn.execute(text("ALTER TABLE telemetry_raw ADD COLUMN l3_voltage FLOAT"))
+                    conn.commit()
         self.calculator = G12WCalculator()
         self.last_time = datetime.utcnow()
 
@@ -118,7 +127,10 @@ class DeyeCollector:
                             soc=data["soc"],
                             battery_temp=data["battery_temp"],
                             inverter_temp=data["inverter_temp"],
-                            tariff_zone=zone
+                            tariff_zone=zone,
+                            l1_voltage=data.get("l1_voltage"),
+                            l2_voltage=data.get("l2_voltage"),
+                            l3_voltage=data.get("l3_voltage")
                         )
                         session.add(telemetry)
                         session.commit()
@@ -171,6 +183,17 @@ class DeyeCollector:
             # losses/standby consumption to grid as a false "export".
             grid_power = float(to_signed_16(reg_625[0]))
 
+            l1 = l2 = l3 = None
+            try:
+                reg_v = client.read_holding_registers(register_addr=600, quantity=3)
+                if reg_v and len(reg_v) >= 3:
+                    vals = [to_signed_16(v) / 10.0 for v in reg_v[:3]]
+                    l1 = vals[0] if 150.0 <= vals[0] <= 300.0 else None
+                    l2 = vals[1] if 150.0 <= vals[1] <= 300.0 else None
+                    l3 = vals[2] if 150.0 <= vals[2] <= 300.0 else None
+            except Exception:
+                pass
+
             return {
                 "soc": float(soc),
                 "battery_power": float(battery_power),
@@ -179,7 +202,10 @@ class DeyeCollector:
                 "pv1_power": float(pv1_power),
                 "pv2_power": float(pv2_power),
                 "inverter_temp": inverter_temp,
-                "battery_temp": battery_temp
+                "battery_temp": battery_temp,
+                "l1_voltage": l1,
+                "l2_voltage": l2,
+                "l3_voltage": l3
             }
         except Exception as e:
             logger.warning(f"Inverter offline or unreachable: {e}")

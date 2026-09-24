@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, time, timezone
+from zoneinfo import ZoneInfo
 import asyncio
 import threading
 import time
@@ -14,6 +15,7 @@ from advisor import NightChargingAdvisor
 from diagnostics import SystemDiagnostics
 from forecast import PVForecaster
 from battery_range import BatteryRangeCalculator
+from equipment import build_voltage_snapshot
 from energy_prices import build_sales_snapshot, refresh_sales_data
 
 # Initialize database session
@@ -32,6 +34,35 @@ RATE_T2 = 0.5271
 RATE_G11 = 0.6189
 
 REFRESH_INTERVAL_S = 20 * 60
+
+WARSAW = ZoneInfo("Europe/Warsaw")
+
+def _pv_actual_w_by_hour(db, target_date):
+    """Average produced PV power (W) per delivery hour for the given local day.
+
+    TODAY's real production curve, used by the app to overlay "rzeczywista"
+    (solid) over the forecast (dashed) without them being identical.
+    """
+    midnight_local = datetime.combine(target_date, time.min).replace(tzinfo=WARSAW)
+    start_utc = midnight_local.astimezone(timezone.utc).replace(tzinfo=None)
+
+    rows = (
+        db.query(TelemetryRaw)
+        .filter(TelemetryRaw.timestamp >= start_utc, TelemetryRaw.timestamp < start_utc + timedelta(days=1, hours=4))
+        .order_by(TelemetryRaw.timestamp.asc())
+        .all()
+    )
+
+    buckets = {}
+    for r in rows:
+        local = r.timestamp.replace(tzinfo=timezone.utc).astimezone(WARSAW)
+        if local.date() != target_date:
+            continue
+        b = buckets.setdefault(local.hour, [0.0, 0])
+        b[0] += (r.pv1_power or 0.0) + (r.pv2_power or 0.0)
+        b[1] += 1
+
+    return {h: round(sums / cnt) for h, (sums, cnt) in buckets.items() if cnt > 0}
 
 def _sales_refresher_loop():
     while True:
@@ -323,8 +354,16 @@ def get_system_diagnostics(db = Depends(get_db)):
     return report
 
 @api.get("/api/v1/forecast")
-def get_pv_forecast():
-    return forecaster.get_forecast()
+def get_pv_forecast(db = Depends(get_db)):
+    forecast = forecaster.get_forecast()
+    actual = _pv_actual_w_by_hour(db, date.today())
+    for item in forecast.get("hourly_forecast", []):
+        try:
+            h = int(item["time"][11:13])
+        except (ValueError, IndexError):
+            h = None
+        item["actual_w"] = actual.get(h) if h is not None else None
+    return forecast
 
 @api.get("/api/v1/battery/range")
 def get_battery_range(db = Depends(get_db)):
@@ -401,6 +440,10 @@ def get_self_sufficiency(db = Depends(get_db)):
 @api.get("/api/v1/energy-sales")
 def get_energy_sales(db = Depends(get_db)):
     return build_sales_snapshot(db)
+
+@api.get("/api/v1/equipment/voltage")
+def get_equipment_voltage(db = Depends(get_db)):
+    return build_voltage_snapshot(db)
 
 @api.get("/api/v1/alerts")
 def get_system_alerts(db = Depends(get_db)):

@@ -18,6 +18,9 @@ class TelemetryRaw(Base):
     battery_temp = Column(Float, default=25.0)  # °C
     inverter_temp = Column(Float, default=30.0) # °C
     tariff_zone = Column(String(10), default="T2") # T1 or T2
+    l1_voltage = Column(Float, nullable=True)   # V (grid phase L1)
+    l2_voltage = Column(Float, nullable=True)   # V (grid phase L2)
+    l3_voltage = Column(Float, nullable=True)   # V (grid phase L3)
 
 class DailyEnergyStats(Base):
     __tablename__ = "daily_energy_stats"
