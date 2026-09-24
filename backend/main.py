@@ -43,7 +43,7 @@ def _pv_actual_w_by_hour(db, target_date):
     TODAY's real production curve, used by the app to overlay "rzeczywista"
     (solid) over the forecast (dashed) without them being identical.
     """
-    midnight_local = datetime.combine(target_date, time.min).replace(tzinfo=WARSAW)
+    midnight_local = datetime.combine(target_date, datetime.min.time()).replace(tzinfo=WARSAW)
     start_utc = midnight_local.astimezone(timezone.utc).replace(tzinfo=None)
 
     rows = (
