@@ -33,6 +33,12 @@ RATE_T1 = 0.7221
 RATE_T2 = 0.5271
 RATE_G11 = 0.6189
 
+# Battery (AC-side stats)
+BATTERY_CAPACITY_KWH = 16.0
+BATTERY_RESERVE_SOC = 15.0
+USABLE_BATTERY_KWH = BATTERY_CAPACITY_KWH * (1.0 - BATTERY_RESERVE_SOC / 100.0)
+N_DIS = 0.92  # estimated discharge efficiency of battery+inverter applied to SOC delta
+
 REFRESH_INTERVAL_S = 20 * 60
 
 WARSAW = ZoneInfo("Europe/Warsaw")
@@ -63,6 +69,42 @@ def _pv_actual_w_by_hour(db, target_date):
         b[1] += 1
 
     return {h: round(sums / cnt) for h, (sums, cnt) in buckets.items() if cnt > 0}
+
+def _soc_at(db, local_dt):
+    """Battery SOC (%) nearest before the given local datetime, or None."""
+    when_utc = local_dt.replace(tzinfo=WARSAW).astimezone(timezone.utc).replace(tzinfo=None)
+    row = (
+        db.query(TelemetryRaw.soc)
+        .filter(TelemetryRaw.timestamp <= when_utc)
+        .order_by(TelemetryRaw.timestamp.desc())
+        .first()
+    )
+    return row.soc if row else None
+
+def _battery_efficiency(records, soc_start, soc_end):
+    """SOC-corrected AC-to-AC battery efficiency (PCT).
+
+    n = (E_out + (SoC_end - SoC_start) * C_usable * n_dis) / E_in
+    Sums AC-side energy reported by the inverter (before inverter losses);
+    the SOC delta settles part-period charge/discharge so a single day does not
+    look unrealistic (e.g. 62% just because the battery started already charged).
+    Falls back to E_out / E_in when boundary SOC is unavailable.
+    """
+    e_in = sum(r.battery_charge_kwh for r in records)
+    e_out = sum(r.battery_discharge_kwh for r in records)
+    if e_in <= 0:
+        return 0.0, e_in, e_out
+    if soc_start is None or soc_end is None:
+        eff = (e_out / e_in) * 100.0
+    else:
+        corr = (soc_end - soc_start) * USABLE_BATTERY_KWH * N_DIS
+        eff = ((e_out + corr) / e_in) * 100.0
+    return round(min(100.0, max(0.0, eff)), 1), e_in, e_out
+
+def _boundary_soc(db, d_from, d_to):
+    soc_start = _soc_at(db, datetime.combine(d_from, datetime.min.time()))
+    soc_end = _soc_at(db, datetime.combine(d_to + timedelta(days=1), datetime.min.time()))
+    return soc_start, soc_end
 
 def _sales_refresher_loop():
     while True:
@@ -276,7 +318,8 @@ def get_summary_stats(
     t2 = sum(r.grid_import_t2_kwh for r in records)
     house = sum(r.house_consumption_kwh for r in records)
 
-    battery_efficiency_pct = round((bat_dch / bat_ch * 100.0), 1) if bat_ch > 0 else 0.0
+    soc_start, soc_end = _boundary_soc(db, d_from, d_to)
+    battery_efficiency_pct, _, _ = _battery_efficiency(records, soc_start, soc_end)
     battery_losses_kwh = round(max(0.0, bat_ch - bat_dch), 2)
 
     cost_g12w = (t1 * RATE_T1) + (t2 * RATE_T2)
@@ -321,7 +364,12 @@ def get_battery_efficiency_stats(
     records = query.all()
     total_charged = sum(r.battery_charge_kwh for r in records)
     total_discharged = sum(r.battery_discharge_kwh for r in records)
-    efficiency = round((total_discharged / total_charged * 100.0), 1) if total_charged > 0 else 0.0
+
+    if from_date and to_date:
+        soc_start, soc_end = _boundary_soc(db, d_from, d_to)
+        efficiency, _, _ = _battery_efficiency(records, soc_start, soc_end)
+    else:
+        efficiency, _, _ = _battery_efficiency(records, None, None)
     losses = round(max(0.0, total_charged - total_discharged), 2)
 
     return {
