@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from auth import verify_api_token
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from models import Base, TelemetryRaw, DailyEnergyStats
+from models import Base, TelemetryRaw, DailyEnergyStats, DailyBatteryHealth
 from collector import DeyeCollector, DATABASE_URL, SessionLocal
 from g12w_calculator import G12WCalculator
 from advisor import NightChargingAdvisor
