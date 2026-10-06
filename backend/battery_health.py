@@ -49,7 +49,19 @@ class BatteryHealthTracker:
 def _get_or_create_day(session, day):
     h = session.query(DailyBatteryHealth).filter_by(date=day).first()
     if h is None:
-        h = DailyBatteryHealth(date=day)
+        h = DailyBatteryHealth(
+            date=day,
+            discharge_kwh=0.0,
+            weighted_discharge_kwh=0.0,
+            minutes_temp_low=0.0,
+            minutes_temp_high=0.0,
+            minutes_charge_cold=0.0,
+            minutes_high_crate=0.0,
+            temp_min=25.0,
+            temp_max=25.0,
+            temp_samples=0,
+            temp_sum=0.0,
+        )
         session.add(h)
         return h
     if h.discharge_kwh is None: h.discharge_kwh = 0.0
