@@ -47,6 +47,9 @@ BATTERY_RESERVE_SOC = 15.0
 USABLE_BATTERY_KWH = BATTERY_CAPACITY_KWH * (1.0 - BATTERY_RESERVE_SOC / 100.0)
 ETA_CH = 0.96  # estimated charger AC->DC efficiency (charging losses)
 ETA_DIS = 0.92  # estimated discharge DC->AC efficiency (discharge losses)
+# Below this length dSOC noise dominates the round-trip figure (PLAN-obliczenia.md 9.3),
+# so short ranges fall back to their containing month.
+MIN_EFFICIENCY_DAYS = 7
 
 REFRESH_INTERVAL_S = 20 * 60
 
@@ -100,7 +103,8 @@ def _battery_efficiency(records, soc_start, soc_end):
 
         n = (E_out_ac + dSOC * C_usable * eta_dis) / E_in_ac
 
-    Real AC-to-AC lands around 80-88%, not 97-100%.
+    where dSOC = (soc_end - soc_start) / 100, since soc is stored in
+    percent. Real AC-to-AC lands around 80-88%, not 97-100%.
     """
     e_in = sum(r.battery_charge_kwh for r in records)
     e_out = sum(r.battery_discharge_kwh for r in records)
@@ -111,7 +115,7 @@ def _battery_efficiency(records, soc_start, soc_end):
     if soc_start is None or soc_end is None:
         eff = (e_out_ac / e_in_ac) * 100.0
     else:
-        corr = (soc_end - soc_start) * USABLE_BATTERY_KWH * ETA_DIS
+        corr = ((soc_end - soc_start) / 100.0) * USABLE_BATTERY_KWH * ETA_DIS
         eff = ((e_out_ac + corr) / e_in_ac) * 100.0
     return round(min(100.0, max(0.0, eff)), 1), e_in, e_out
 
@@ -119,6 +123,18 @@ def _boundary_soc(db, d_from, d_to):
     soc_start = _soc_at(db, datetime.combine(d_from, datetime.min.time()))
     soc_end = _soc_at(db, datetime.combine(d_to + timedelta(days=1), datetime.min.time()))
     return soc_start, soc_end
+
+def _efficiency_range(d_from, d_to):
+    """Range used for the Sprawnosc AC->AC figure.
+
+    Over a short window dSOC dominates the numerator, so the result swings
+    wildly; report the containing month instead (PLAN-obliczenia.md 9.3).
+    The month range starts on the 1st and ends on d_to, which is exactly
+    what the "Miesiac" tab queries, so both views agree.
+    """
+    if (d_to - d_from).days + 1 >= MIN_EFFICIENCY_DAYS:
+        return d_from, d_to
+    return d_to.replace(day=1), d_to
 
 def _sales_refresher_loop():
     while True:
@@ -333,8 +349,18 @@ def _compute_summary(db, d_from, d_to):
     t2 = sum(r.grid_import_t2_kwh for r in records)
     house = sum(r.house_consumption_kwh for r in records)
 
-    soc_start, soc_end = _boundary_soc(db, d_from, d_to)
-    battery_efficiency_pct, _, _ = _battery_efficiency(records, soc_start, soc_end)
+    eff_from, eff_to = _efficiency_range(d_from, d_to)
+    if (eff_from, eff_to) == (d_from, d_to):
+        eff_records = records
+    else:
+        eff_records = (
+            db.query(DailyEnergyStats)
+            .filter(DailyEnergyStats.date >= eff_from, DailyEnergyStats.date <= eff_to)
+            .all()
+        )
+
+    soc_start, soc_end = _boundary_soc(db, eff_from, eff_to)
+    battery_efficiency_pct, _, _ = _battery_efficiency(eff_records, soc_start, soc_end)
     battery_losses_kwh = round(max(0.0, bat_ch - bat_dch), 2)
 
     cost_g12w = (t1 * RATE_T1) + (t2 * RATE_T2)
