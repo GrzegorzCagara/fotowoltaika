@@ -2,10 +2,13 @@ package com.example.deyemonitor.data
 
 import android.os.Build
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody
+import retrofit2.Response
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.GET
 import retrofit2.http.Query
+import retrofit2.http.Streaming
 
 interface ApiService {
     @GET("api/v1/live")
@@ -44,6 +47,9 @@ interface ApiService {
         @Query("to") toDate: String? = null
     ): BatteryEfficiencyResponse
 
+    @GET("api/v1/battery/health")
+    suspend fun getBatteryHealth(): BatteryHealthResponse
+
     @GET("api/v1/self-sufficiency")
     suspend fun getSelfSufficiency(): SelfSufficiencyResponse
 
@@ -52,6 +58,16 @@ interface ApiService {
 
     @GET("api/v1/energy-sales")
     suspend fun getEnergySales(): EnergySalesResponse
+
+    @GET("api/v1/equipment/voltage")
+    suspend fun getEquipmentVoltage(): VoltageResponse
+
+    @Streaming
+    @GET("api/v1/report/pdf")
+    suspend fun getReportPdf(
+        @Query("from") fromDate: String,
+        @Query("to") toDate: String
+    ): Response<ResponseBody>
 
     companion object {
         private const val DEVICE_LAN_IP = "192.168.1.199"

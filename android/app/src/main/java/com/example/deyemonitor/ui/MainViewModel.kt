@@ -6,6 +6,7 @@ import com.example.deyemonitor.data.ApiService
 import com.example.deyemonitor.data.AdvisorResponse
 import com.example.deyemonitor.data.AlertItem
 import com.example.deyemonitor.data.BatteryRangeResponse
+import com.example.deyemonitor.data.BatteryHealthResponse
 import com.example.deyemonitor.data.DailyStats
 import com.example.deyemonitor.data.DiagnosticsResponse
 import com.example.deyemonitor.data.EnergySalesResponse
@@ -14,6 +15,7 @@ import com.example.deyemonitor.data.LiveStatus
 import com.example.deyemonitor.data.SelfSufficiencyResponse
 import com.example.deyemonitor.data.SolarStringsResponse
 import com.example.deyemonitor.data.SummaryStats
+import com.example.deyemonitor.data.VoltageResponse
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,11 +53,17 @@ class MainViewModel : ViewModel() {
     private val _batteryRange = MutableStateFlow<BatteryRangeResponse?>(null)
     val batteryRange: StateFlow<BatteryRangeResponse?> = _batteryRange.asStateFlow()
 
+    private val _batteryHealth = MutableStateFlow<BatteryHealthResponse?>(null)
+    val batteryHealth: StateFlow<BatteryHealthResponse?> = _batteryHealth.asStateFlow()
+
     private val _solarStrings = MutableStateFlow<SolarStringsResponse?>(null)
     val solarStrings: StateFlow<SolarStringsResponse?> = _solarStrings.asStateFlow()
 
     private val _energySales = MutableStateFlow<EnergySalesResponse?>(null)
     val energySales: StateFlow<EnergySalesResponse?> = _energySales.asStateFlow()
+
+    private val _voltage = MutableStateFlow<VoltageResponse?>(null)
+    val voltage: StateFlow<VoltageResponse?> = _voltage.asStateFlow()
 
     private val _salesLoading = MutableStateFlow(true)
     val salesLoading: StateFlow<Boolean> = _salesLoading.asStateFlow()
@@ -80,8 +88,10 @@ class MainViewModel : ViewModel() {
         loadForecast()
         loadSelfSufficiency()
         loadBatteryRange()
+        loadBatteryHealth()
         loadSolarStrings("2000-01-01", today.toString())
         loadEnergySales()
+        loadVoltage()
         startEnergySalesPolling()
         startBackgroundRefresh()
     }
@@ -98,6 +108,8 @@ class MainViewModel : ViewModel() {
                 loadForecast()
                 loadSelfSufficiency()
                 if (solarFrom.isNotEmpty()) loadSolarStrings(solarFrom, solarTo)
+                loadBatteryHealth()
+                loadVoltage()
             }
         }
     }
@@ -198,6 +210,16 @@ class MainViewModel : ViewModel() {
         }
     }
 
+    fun loadBatteryHealth() {
+        viewModelScope.launch {
+            try {
+                _batteryHealth.value = apiService.getBatteryHealth()
+            } catch (e: Exception) {
+                // Handle error
+            }
+        }
+    }
+
     fun loadSolarStrings(from: String, to: String) {
         solarFrom = from
         solarTo = to
@@ -220,6 +242,16 @@ class MainViewModel : ViewModel() {
                 _salesError.value = e.message ?: "Błąd połączenia z serwerem"
             } finally {
                 _salesLoading.value = false
+            }
+        }
+    }
+
+    fun loadVoltage() {
+        viewModelScope.launch {
+            try {
+                _voltage.value = apiService.getEquipmentVoltage()
+            } catch (e: Exception) {
+                // Handle error
             }
         }
     }

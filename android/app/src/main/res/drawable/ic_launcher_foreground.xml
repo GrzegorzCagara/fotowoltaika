@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <group
+        android:scaleX="0.65"
+        android:scaleY="0.65"
+        android:translateX="18.9"
+        android:translateY="18.9">
+
+        <!-- Neonowy obrys baterii -->
+        <path
+            android:pathData="M34,26 H74 C78.4,26 82,29.6 82,34 V74 C82,78.4 78.4,82 74,82 H34 C29.6,82 26,78.4 26,74 V34 C26,29.6 29.6,26 34,26 Z"
+            android:strokeColor="#00FFA3"
+            android:strokeWidth="5"
+            android:fillColor="#00000000"
+            android:strokeLineCap="round" />
+
+        <!-- Styk baterii (góra) -->
+        <path
+            android:pathData="M46,18 H62 V24 H46 Z"
+            android:fillColor="#00FFA3" />
+
+        <!-- Piorun wewnątrz (Cyjanowy akcent) -->
+        <path
+            android:pathData="M57,36 L41,56 H53 L47,74 L67,52 H53 L57,36 Z"
+            android:fillColor="#00E5FF" />
+
+        <!-- Promienie / Pierścień Fotowoltaiki -->
+        <path
+            android:pathData="M18,54 A36,36 0 0,1 90,54"
+            android:strokeColor="#00FFA3"
+            android:strokeWidth="3"
+            android:strokeLineCap="round"
+            android:alpha="0.4"
+            android:fillColor="#00000000" />
+    </group>
+</vector>

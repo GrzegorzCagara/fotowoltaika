@@ -4,72 +4,92 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-object Solar {
-    val Bg = Color(0xFFF2F5F9)
-    val Ink = Color(0xFF101828)
-    val InkSoft = Color(0xFF667085)
-    val Faint = Color(0xFF98A2B3)
-    val Line = Color(0xFFE4E7EC)
-    val Track = Color(0xFFE9EDF3)
-
-    val Amber = Color(0xFFF59E0B)
-    val Orange = Color(0xFFF97316)
-    val Green = Color(0xFF16A34A)
-    val Red = Color(0xFFDC2626)
-    val Teal = Color(0xFF0D9488)
-    val Sky = Color(0xFF0284C7)
-    val Purple = Color(0xFF7C3AED)
-    val Navy = Color(0xFF0F172A)
-
-    val Sun = Brush.linearGradient(listOf(Color(0xFFFBBF24), Color(0xFFF97316)))
-    val TealGrad = Brush.linearGradient(listOf(Color(0xFF14B8A6), Color(0xFF06B6D4)))
-    val PurpleGrad = Brush.linearGradient(listOf(Color(0xFF8B5CF6), Color(0xFF6366F1)))
-    val GreenGrad = Brush.linearGradient(listOf(Color(0xFF4ADE80), Color(0xFF16A34A)))
-    val RedGrad = Brush.linearGradient(listOf(Color(0xFFF87171), Color(0xFFDC2626)))
-    val SkyGrad = Brush.linearGradient(listOf(Color(0xFF38BDF8), Color(0xFF0284C7)))
-    val HeroGradient = Brush.linearGradient(
-        listOf(Color(0xFF0B1220), Color(0xFF16283F), Color(0xFF0F1E33))
-    )
+/**
+ * Kolory z makiecie (index.html). Ten sam zestaw na wszystkich ekranach,
+ * żeby oznaczenia były spójne (słońce, bateria, sieć, dom...).
+ */
+object EnergyColors {
+    val Solar = Color(0xFFC98500)      // słońce / PV
+    val Batt = Color(0xFF199E70)       // bateria
+    val Grid = Color(0xFF3987E5)       // sieć / T2
+    val Home = Color(0xFFC3C2B7)       // dom
+    val West = Color(0xFF9085E9)       // zachód (PV2)
+    val T1 = Color(0xFFD95926)         // taryfa T1
+    val T2 = Color(0xFF3987E5)         // taryfa T2
+    val Neutral = Color(0xFF4B4F58)    // domyślny / szary słupek
+    val Accent = Color(0xFFF5B301)     // akcent UI
+    val Good = Color(0xFF0CA30C)       // OK / opłacalny eksport
+    val Warn = Color(0xFFFAB219)       // uwaga
+    val Serious = Color(0xFFEC835A)    // poważne
+    val Crit = Color(0xFFD03B3B)       // krytyczne / cena ujemna
 }
 
-private val SolarColors = lightColorScheme(
-    primary = Solar.Amber,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFFFF3E0),
-    onPrimaryContainer = Color(0xFF7A4D00),
-    secondary = Solar.Teal,
+/**
+ * Paleta ciemna z makiecie.
+ * `Solar` to nazwa historyczna — wartości odpowiadają tokenom z index.html.
+ */
+object Solar {
+    val Bg = Color(0xFF0B0C0E)         // --page
+    val Card = Color(0xFF17191D)       // --card
+    val Card2 = Color(0xFF1F2227)      // --card2
+    val Card3 = Color(0xFF262A30)      // --card3
+    val Ink = Color(0xFFF4F4F2)        // --ink
+    val InkSoft = Color(0xFFC3C2B7)    // --ink2
+    val Faint = Color(0xFF8A8B90)      // --muted
+    val Line = Color(0x14FFFFFF)       // --hair (biały 8%)
+    val GridLine = Color(0xFF2A2D33)   // --grid
+    val Track = Color(0xFF3A3D44)      // --base
+    val NavBar = Color(0xFF0F1013)
+
+    val Accent = EnergyColors.Accent
+    val Amber = EnergyColors.Solar
+    val Orange = EnergyColors.Serious
+    val Green = EnergyColors.Good
+    val Red = EnergyColors.Crit
+    val Teal = EnergyColors.Batt
+    val Sky = EnergyColors.Grid
+    val Purple = EnergyColors.West
+    val Navy = Solar.Card3
+}
+
+private val SolarColors = darkColorScheme(
+    primary = EnergyColors.Accent,
+    onPrimary = Color(0xFF1A1300),
+    primaryContainer = EnergyColors.Accent.copy(alpha = 0.14f),
+    onPrimaryContainer = EnergyColors.Accent,
+    secondary = EnergyColors.Batt,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFD5F5F1),
-    onSecondaryContainer = Color(0xFF115E59),
-    tertiary = Solar.Purple,
+    secondaryContainer = EnergyColors.Batt.copy(alpha = 0.14f),
+    onSecondaryContainer = EnergyColors.Batt,
+    tertiary = EnergyColors.West,
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFEDE9FE),
-    onTertiaryContainer = Color(0xFF3B1C8A),
+    tertiaryContainer = EnergyColors.West.copy(alpha = 0.14f),
+    onTertiaryContainer = EnergyColors.West,
     background = Solar.Bg,
     onBackground = Solar.Ink,
-    surface = Color.White,
+    surface = Solar.Card,
     onSurface = Solar.Ink,
-    surfaceVariant = Color(0xFFF1F5F9),
+    surfaceVariant = Solar.Card2,
     onSurfaceVariant = Solar.InkSoft,
     outline = Solar.Line,
     outlineVariant = Solar.Line,
-    error = Solar.Red,
+    error = EnergyColors.Crit,
     onError = Color.White,
-    errorContainer = Color(0xFFFFEAE9),
-    onErrorContainer = Color(0xFFB71C1C)
+    errorContainer = EnergyColors.Crit.copy(alpha = 0.16f),
+    onErrorContainer = EnergyColors.Crit
 )
 
 private val SolarTypography = Typography(
-    displayMedium = TextStyle(fontSize = 42.sp, fontWeight = FontWeight.Bold),
+    displayMedium = TextStyle(fontSize = 44.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1.4).sp),
+    displaySmall = TextStyle(fontSize = 34.sp, fontWeight = FontWeight.Bold),
     headlineLarge = TextStyle(fontSize = 30.sp, fontWeight = FontWeight.Bold),
     headlineMedium = TextStyle(fontSize = 24.sp, fontWeight = FontWeight.Bold),
     titleLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold),

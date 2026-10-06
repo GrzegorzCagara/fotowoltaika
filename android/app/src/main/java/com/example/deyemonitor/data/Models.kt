@@ -60,7 +60,8 @@ data class BatteryEfficiencyResponse(
 data class AdvisorResponse(
     @SerializedName("should_charge") val shouldCharge: Boolean,
     val recommendation: String,
-    @SerializedName("tomorrow_uv_max") val tomorrowUvMax: Double,
+    @SerializedName("tomorrow_pv_kwh") val tomorrowPvKwh: Double? = null,
+    @SerializedName("tomorrow_uv_max") val tomorrowUvMax: Double? = null,
     @SerializedName("current_soc") val currentSoc: Double
 )
 
@@ -72,12 +73,45 @@ data class DiagnosticsResponse(
     @SerializedName("battery_temp") val batteryTemp: Double
 )
 
+data class BatteryHealthResponse(
+    @SerializedName("capacity_kwh") val capacityKwh: Double,
+    @SerializedName("total_discharged_kwh") val totalDischargedKwh: Double,
+    @SerializedName("weighted_discharged_kwh") val weightedDischargedKwh: Double,
+    @SerializedName("actual_cycles") val actualCycles: Double,
+    @SerializedName("weighted_cycles") val weightedCycles: Double,
+    @SerializedName("estimated_soh_percent") val estimatedSohPercent: Double,
+    val harsh: BatteryHarshMinutes? = null,
+    val daily: List<BatteryHealthDay> = emptyList()
+)
+
+data class BatteryHarshMinutes(
+    @SerializedName("low_temp_min") val lowTempMin: Double,
+    @SerializedName("high_temp_min") val highTempMin: Double,
+    @SerializedName("charge_cold_min") val chargeColdMin: Double,
+    @SerializedName("high_crate_min") val highCrateMin: Double
+)
+
+data class BatteryHealthDay(
+    val date: String,
+    @SerializedName("discharge_kwh") val dischargeKwh: Double,
+    @SerializedName("weighted_kwh") val weightedKwh: Double,
+    @SerializedName("soh_percent") val sohPercent: Double,
+    @SerializedName("low_temp_min") val lowTempMin: Double,
+    @SerializedName("high_temp_min") val highTempMin: Double,
+    @SerializedName("charge_cold_min") val chargeColdMin: Double,
+    @SerializedName("high_crate_min") val highCrateMin: Double,
+    @SerializedName("temp_min") val tempMin: Double,
+    @SerializedName("temp_max") val tempMax: Double,
+    @SerializedName("temp_avg") val tempAvg: Double?
+)
+
 data class ForecastItem(
     val time: String,
     @SerializedName("radiation_w_m2") val radiationWpM2: Double,
     @SerializedName("forecast_pv1_south_w") val forecastPv1SouthW: Double,
     @SerializedName("forecast_pv2_west_w") val forecastPv2WestW: Double,
-    @SerializedName("forecast_total_w") val forecastTotalW: Double
+    @SerializedName("forecast_total_w") val forecastTotalW: Double,
+    @SerializedName("actual_w") val actualW: Double? = null
 )
 
 data class ForecastResponse(
@@ -188,4 +222,53 @@ data class EnergySalesResponse(
     val year: SalesPeriod,
     val total: SalesPeriod,
     val alerts: List<PriceAlert>
+)
+
+data class VoltagePoint(
+    val time: String,
+    val l1: Double? = null,
+    val l2: Double? = null,
+    val l3: Double? = null,
+    val avg: Double? = null,
+    @SerializedName("max") val max: Double? = null,
+    val voltage: Double? = null
+)
+
+data class VoltageLosses(
+    val kwh: Double,
+    val pln: Double,
+    val estimated: Boolean
+)
+
+data class FuseGuardStatus(
+    val status: String,
+    val active: Boolean,
+    @SerializedName("today_count") val todayCount: Int,
+    @SerializedName("last_event_time") val lastEventTime: String?
+)
+
+data class VoltageLossDay(
+    val date: String,
+    val kwh: Double
+)
+
+data class VoltageMonthStats(
+    val period: String,
+    @SerializedName("sum_kwh") val sumKwh: Double,
+    @SerializedName("sum_pln") val sumPln: Double,
+    val episodes: Int,
+    @SerializedName("days_with_events") val daysWithEvents: Int,
+    val series: List<VoltageLossDay>,
+    val estimated: Boolean
+)
+
+data class VoltageResponse(
+    val latest: VoltagePoint?,
+    val status: String,
+    @SerializedName("today_max") val todayMax: VoltagePoint?,
+    val series: List<VoltagePoint>,
+    @SerializedName("overvoltage_seconds") val overvoltageSeconds: Int,
+    val losses: VoltageLosses?,
+    @SerializedName("fuse_guard") val fuseGuard: FuseGuardStatus?,
+    val month: VoltageMonthStats? = null
 )
