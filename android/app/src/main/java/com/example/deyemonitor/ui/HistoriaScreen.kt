@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.ShowChart
@@ -138,13 +139,34 @@ fun HistoriaScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}) {
             }
         )
 
-        Text(
-            periodLabel(ranges[selIdx]),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = Solar.InkSoft,
-            modifier = Modifier.padding(start = 4.dp)
-        )
+        val canPickPeriod = selIdx == 1 || selIdx == 2
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .then(
+                    if (canPickPeriod) Modifier.clickable {
+                        if (selIdx == 1) showMonthPicker = true else showYearPicker = true
+                    } else Modifier
+                )
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+        ) {
+            Text(
+                periodLabel(ranges[selIdx]),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Solar.InkSoft
+            )
+            if (canPickPeriod) {
+                Icon(
+                    Icons.Filled.ArrowDropDown,
+                    contentDescription = "Zmień okres",
+                    tint = Solar.InkSoft,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
 
         summary?.let { s ->
             val importTot = s.gridImportT1Kwh + s.gridImportT2Kwh
@@ -162,6 +184,42 @@ fun HistoriaScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}) {
             }
             PieniadzeCard(s)
             DepositCard(selPeriod, sales, ranges[selIdx].label, ranges[selIdx].from, ranges[selIdx].to)
+        }
+
+        if (showMonthPicker) {
+            MonthYearPickerDialog(
+                initialYear = selectedYear,
+                initialMonth = selectedMonth,
+                onDismiss = { showMonthPicker = false },
+                onConfirm = { y, m ->
+                    selectedYear = y
+                    selectedMonth = m
+                    showMonthPicker = false
+                    selIdx = 1
+                    val start = LocalDate.of(y, m, 1)
+                    val cur = LocalDate.now()
+                    val to = if (y == cur.year && m == cur.monthValue) cur.toString()
+                    else start.withDayOfMonth(start.lengthOfMonth()).toString()
+                    viewModel.loadSummaryStats(start.toString(), to)
+                    viewModel.loadSolarStrings(start.toString(), to)
+                }
+            )
+        }
+
+        if (showYearPicker) {
+            YearPickerDialog(
+                initialYear = selectedYear,
+                onDismiss = { showYearPicker = false },
+                onConfirm = { y ->
+                    selectedYear = y
+                    showYearPicker = false
+                    selIdx = 2
+                    val cur = LocalDate.now()
+                    val to = if (y == cur.year) cur.toString() else "$y-12-31"
+                    viewModel.loadSummaryStats("$y-01-01", to)
+                    viewModel.loadSolarStrings("$y-01-01", to)
+                }
+            )
         }
     }
 }
@@ -372,39 +430,8 @@ private fun StackedBarPct(segments: List<Pair<Float, Color>>, total: Double) {
                     if (f > 0.06f) {
                         Text("${pct}%", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                     }
-    }
-
-    if (showMonthPicker) {
-        MonthYearPickerDialog(
-            initialYear = selectedYear,
-            initialMonth = selectedMonth,
-            onDismiss = { showMonthPicker = false },
-            onConfirm = { y, m ->
-                selectedYear = y
-                selectedMonth = m
-                showMonthPicker = false
-                val r = ranges[1]
-                viewModel.loadSummaryStats(r.from, r.to)
-                viewModel.loadSolarStrings(r.from, r.to)
+                }
             }
-        )
-    }
-
-    if (showYearPicker) {
-        YearPickerDialog(
-            initialYear = selectedYear,
-            onDismiss = { showYearPicker = false },
-            onConfirm = { y ->
-                selectedYear = y
-                showYearPicker = false
-                val r = ranges[2]
-                viewModel.loadSummaryStats(r.from, r.to)
-                viewModel.loadSolarStrings(r.from, r.to)
-            }
-        )
-    }
-}
-
         }
     }
 }
@@ -773,7 +800,7 @@ private fun YearPickerDialog(
                                 year = y
                                 yearExpanded = false
                             }
-                        }
+                        )
                     }
                 }
             }

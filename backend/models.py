@@ -27,6 +27,8 @@ class DailyEnergyStats(Base):
 
     date = Column(Date, primary_key=True)
     pv_kwh = Column(Float, default=0.0)
+    pv1_kwh = Column(Float, default=0.0)   # PV string 1 (South) energy
+    pv2_kwh = Column(Float, default=0.0)   # PV string 2 (West) energy
     battery_charge_kwh = Column(Float, default=0.0)
     battery_discharge_kwh = Column(Float, default=0.0)
     grid_export_kwh = Column(Float, default=0.0)

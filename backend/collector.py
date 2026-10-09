@@ -54,6 +54,14 @@ class DeyeCollector:
                 if "l3_voltage" not in columns:
                     conn.execute(text("ALTER TABLE telemetry_raw ADD COLUMN l3_voltage FLOAT"))
                     conn.commit()
+            daily_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(daily_energy_stats)")).fetchall()]
+            if daily_cols:
+                if "pv1_kwh" not in daily_cols:
+                    conn.execute(text("ALTER TABLE daily_energy_stats ADD COLUMN pv1_kwh FLOAT DEFAULT 0.0"))
+                    conn.commit()
+                if "pv2_kwh" not in daily_cols:
+                    conn.execute(text("ALTER TABLE daily_energy_stats ADD COLUMN pv2_kwh FLOAT DEFAULT 0.0"))
+                    conn.commit()
         self.calculator = G12WCalculator()
         self.last_time = datetime.utcnow()
 
@@ -64,6 +72,8 @@ class DeyeCollector:
             stats = DailyEnergyStats(
                 date=today,
                 pv_kwh=0.0,
+                pv1_kwh=0.0,
+                pv2_kwh=0.0,
                 battery_charge_kwh=0.0,
                 battery_discharge_kwh=0.0,
                 grid_export_kwh=0.0,
@@ -74,6 +84,8 @@ class DeyeCollector:
             session.add(stats)
         else:
             if stats.pv_kwh is None: stats.pv_kwh = 0.0
+            if stats.pv1_kwh is None: stats.pv1_kwh = 0.0
+            if stats.pv2_kwh is None: stats.pv2_kwh = 0.0
             if stats.battery_charge_kwh is None: stats.battery_charge_kwh = 0.0
             if stats.battery_discharge_kwh is None: stats.battery_discharge_kwh = 0.0
             if stats.grid_export_kwh is None: stats.grid_export_kwh = 0.0
@@ -83,6 +95,8 @@ class DeyeCollector:
 
         total_pv_w = power_data["pv1_power"] + power_data["pv2_power"]
         stats.pv_kwh += (total_pv_w * elapsed_seconds) / 3600000.0
+        stats.pv1_kwh += (power_data["pv1_power"] * elapsed_seconds) / 3600000.0
+        stats.pv2_kwh += (power_data["pv2_power"] * elapsed_seconds) / 3600000.0
 
         bat_w = power_data["battery_power"]
         if bat_w < 0:

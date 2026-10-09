@@ -7,7 +7,7 @@ import time
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from auth import verify_api_token
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from models import Base, TelemetryRaw, DailyEnergyStats, DailyBatteryHealth
 from collector import DeyeCollector, DATABASE_URL, SessionLocal
@@ -24,6 +24,22 @@ from battery_health import BatteryHealthTracker, backfill_battery_health
 # Initialize database session
 engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
 Base.metadata.create_all(bind=engine)
+
+
+def _ensure_daily_pv_columns(bind):
+    """Add the per-string PV columns to an existing daily_energy_stats table."""
+    with bind.connect() as conn:
+        columns = [row[1] for row in conn.execute(text("PRAGMA table_info(daily_energy_stats)")).fetchall()]
+        if not columns:
+            return
+        if "pv1_kwh" not in columns:
+            conn.execute(text("ALTER TABLE daily_energy_stats ADD COLUMN pv1_kwh FLOAT DEFAULT 0.0"))
+        if "pv2_kwh" not in columns:
+            conn.execute(text("ALTER TABLE daily_energy_stats ADD COLUMN pv2_kwh FLOAT DEFAULT 0.0"))
+        conn.commit()
+
+
+_ensure_daily_pv_columns(engine)
 SessionLocalMaker = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 calculator = G12WCalculator()
 advisor = NightChargingAdvisor()
@@ -155,10 +171,13 @@ async def lifespan(app: FastAPI):
             db = SessionLocalMaker()
             try:
                 backfill_battery_health(db, health_tracker)
+                filled = backfill_pv_strings(db)
+                if filled:
+                    print(f"pv strings: backfilled {filled} days")
             finally:
                 db.close()
         except Exception as exc:
-            print(f"battery health backfill failed: {exc}")
+            print(f"backfill failed: {exc}")
 
     collector = DeyeCollector(health_tracker=health_tracker)
     collector_task = asyncio.create_task(collector.run())
@@ -212,6 +231,30 @@ def _pv_energy_by_day(db, d_from, d_to):
         prev = r
     return days
 
+def backfill_pv_strings(db):
+    """One-time fill of DailyEnergyStats.pv1_kwh/pv2_kwh from telemetry_raw.
+
+    Rows recorded before the per-string columns existed only carry pv_kwh;
+    rebuild pv1/pv2 from raw (trapezoid integration) once so the
+    /stats/solar-strings endpoint never has to rescan raw telemetry.
+    """
+    rows = db.query(DailyEnergyStats).filter(DailyEnergyStats.pv_kwh > 0).all()
+    targets = [r for r in rows if not (r.pv1_kwh or 0.0) and not (r.pv2_kwh or 0.0)]
+    if not targets:
+        return 0
+    d_from = min(r.date for r in targets)
+    d_to = max(r.date for r in targets)
+    days = _pv_energy_by_day(db, d_from, d_to)
+    filled = 0
+    for r in targets:
+        v = days.get(r.date)
+        if v:
+            r.pv1_kwh = round(v[0], 4)
+            r.pv2_kwh = round(v[1], 4)
+            filled += 1
+    db.commit()
+    return filled
+
 @api.get("/api/v1/stats/solar-strings")
 def get_solar_strings_stats(
     from_date: str = Query(..., alias="from"),
@@ -224,7 +267,26 @@ def get_solar_strings_stats(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
 
-    days = _pv_energy_by_day(db, d_from, d_to)
+    if d_from > d_to:
+        d_from, d_to = d_to, d_from
+
+    # Fast path: aggregate the pre-computed daily table (O(days), no raw scan).
+    daily_rows = (
+        db.query(DailyEnergyStats)
+        .filter(DailyEnergyStats.date >= d_from, DailyEnergyStats.date <= d_to)
+        .all()
+    )
+    days = {}
+    for r in daily_rows:
+        v1 = r.pv1_kwh or 0.0
+        v2 = r.pv2_kwh or 0.0
+        if v1 or v2:
+            days[r.date] = (v1, v2)
+
+    # Safety fallback for history written before the backfill completed.
+    if not days and any((r.pv_kwh or 0.0) > 0.001 for r in daily_rows):
+        days = _pv_energy_by_day(db, d_from, d_to)
+
     if not days:
         return {
             "from": from_date, "to": to_date,
