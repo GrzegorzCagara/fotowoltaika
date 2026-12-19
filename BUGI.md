@@ -123,7 +123,7 @@ Test: 70 s serii z −3/5 W i domem 300 W → alert; jedna próbka → brak; dom
 
 ## 17. Nazewnictwo `elapsed_kwh` i heurystyka `grid_charge_pool`  ✅ [x]
 Plik: `backend/energy_flow.py`, `backend/main.py`
-- [x] `elapsed_kwh` nie występuje już w kodzie — przepływ energii używa `elapsed_hours = elapsed_seconds / 3600` (nazwa jednoznaczna); brak miejsc mnożących przez 1000.
+- [x] `energy_flow.py` – `elapsed_kwh` (dawny błąd nazewnictwa) zastąpione jawnym `kwh_per_watt = elapsed_seconds / 3_600_000.0`; uwaga: sama zmiana nazwy na `elapsed_hours` z dzieleniem przez 3600 wprowadzała ×1000 (W·h zamiast kWh) w `charge_dc`, `discharge_dc` i `grid_charge_ac` — poprawione i pokryte testem (1 kW przez 1 h → 1,0 kWh DC; 30 s → 0,00833 kWh; rozładowanie z puli 0,5/8 kWh → 0,0625×0,92 kWh).
 - [x] `_energy_flow_payload()` dopisuje do odpowiedzi `/stats/daily` i `/stats/summary` pola `energy_flow_estimated: true` oraz `energy_flow_note` z tekstem, że `grid_battery_charge_*`/`battery_from_grid_*` są szacunkami heurystycznymi, a nie pomiarem licznika.
 Test: payload zawiera oba pola i notę.
 

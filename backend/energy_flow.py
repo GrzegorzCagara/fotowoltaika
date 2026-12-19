@@ -95,14 +95,15 @@ def house_consumption_ac_kwh(pv_kwh, battery_charge_kwh, battery_discharge_kwh,
 
 
 def calculate_energy_flow(power_data, soc, elapsed_seconds, grid_charge_pool_kwh):
-    elapsed_hours = max(0.0, _num(elapsed_seconds)) / 3600.0
+    # Power is in W; 1 W sustained for 1 hour is 1 Wh = 0.001 kWh.
+    kwh_per_watt = max(0.0, _num(elapsed_seconds)) / 3_600_000.0
     result = {
         "grid_battery_charge_ac_kwh": 0.0,
         "grid_battery_charge_dc_kwh": 0.0,
         "battery_from_grid_ac_kwh": 0.0,
         "grid_charge_pool_kwh": max(0.0, _num(grid_charge_pool_kwh)),
     }
-    if elapsed_hours <= 0:
+    if kwh_per_watt <= 0:
         return result
 
     pv_w = max(0.0, _num(power_data.get("pv1_power")) + _num(power_data.get("pv2_power")))
@@ -112,8 +113,8 @@ def calculate_energy_flow(power_data, soc, elapsed_seconds, grid_charge_pool_kwh
 
     charge_w_dc = max(0.0, -bat_w)
     discharge_w_dc = max(0.0, bat_w)
-    charge_dc = charge_w_dc * elapsed_hours
-    discharge_dc = discharge_w_dc * elapsed_hours
+    charge_dc = charge_w_dc * kwh_per_watt
+    discharge_dc = discharge_w_dc * kwh_per_watt
     stored_dc = max(0.0, _num(soc) / 100.0 * BATTERY_CAPACITY_KWH)
 
     pool = min(result["grid_charge_pool_kwh"], stored_dc)
@@ -124,7 +125,7 @@ def calculate_energy_flow(power_data, soc, elapsed_seconds, grid_charge_pool_kwh
         pv_surplus_w = max(0.0, pv_w - house_w)
         grid_available_w = max(0.0, grid_w - house_from_grid_w)
         grid_needed_w = max(0.0, charge_ac_w - pv_surplus_w)
-        grid_charge_ac = min(grid_available_w, grid_needed_w) * elapsed_hours
+        grid_charge_ac = min(grid_available_w, grid_needed_w) * kwh_per_watt
         grid_charge_dc = grid_charge_ac * ETA_CH
         result["grid_battery_charge_ac_kwh"] = grid_charge_ac
         result["grid_battery_charge_dc_kwh"] = grid_charge_dc
