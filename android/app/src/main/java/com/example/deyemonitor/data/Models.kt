@@ -23,10 +23,25 @@ data class DailyStats(
     @SerializedName("battery_discharge_kwh") val batteryDischargeKwh: Double,
     @SerializedName("battery_efficiency_pct") val batteryEfficiencyPct: Double,
     @SerializedName("battery_losses_kwh") val batteryLossesKwh: Double,
+    @SerializedName("inverter_losses_kwh") val inverterLossesKwh: Double = 0.0,
+    @SerializedName("inverter_efficiency_pct") val inverterEfficiencyPct: Double = 0.0,
+    @SerializedName("inverter_input_kwh") val inverterInputKwh: Double = 0.0,
+    @SerializedName("inverter_output_kwh") val inverterOutputKwh: Double = 0.0,
+    @SerializedName("inverter_metrics_available") val inverterMetricsAvailable: Boolean = false,
     @SerializedName("grid_export_kwh") val gridExportKwh: Double,
     @SerializedName("grid_import_t1_kwh") val gridImportT1Kwh: Double,
     @SerializedName("grid_import_t2_kwh") val gridImportT2Kwh: Double,
+    @SerializedName("grid_battery_charge_t1_kwh") val gridBatteryChargeT1Kwh: Double = 0.0,
+    @SerializedName("grid_battery_charge_t2_kwh") val gridBatteryChargeT2Kwh: Double = 0.0,
+    @SerializedName("grid_battery_charge_kwh") val gridBatteryChargeKwh: Double = 0.0,
+    @SerializedName("battery_from_grid_kwh") val batteryFromGridKwh: Double = 0.0,
+    @SerializedName("battery_from_pv_kwh") val batteryFromPvKwh: Double = 0.0,
+    @SerializedName("battery_ac_kwh") val batteryAcKwh: Double = 0.0,
+    @SerializedName("house_grid_import_kwh") val houseGridImportKwh: Double = 0.0,
+    @SerializedName("grid_battery_losses_kwh") val gridBatteryLossesKwh: Double = 0.0,
     @SerializedName("house_consumption_kwh") val houseConsumptionKwh: Double,
+    @SerializedName("cost_t1_pln") val costT1Pln: Double,
+    @SerializedName("cost_t2_pln") val costT2Pln: Double,
     @SerializedName("cost_g12w_pln") val costG12wPln: Double,
     @SerializedName("cost_g11_pln") val costG11Pln: Double,
     @SerializedName("today_savings_pln") val todaySavingsPln: Double
@@ -40,10 +55,25 @@ data class SummaryStats(
     @SerializedName("battery_discharge_kwh") val batteryDischargeKwh: Double,
     @SerializedName("battery_efficiency_pct") val batteryEfficiencyPct: Double,
     @SerializedName("battery_losses_kwh") val batteryLossesKwh: Double,
+    @SerializedName("inverter_losses_kwh") val inverterLossesKwh: Double = 0.0,
+    @SerializedName("inverter_efficiency_pct") val inverterEfficiencyPct: Double = 0.0,
+    @SerializedName("inverter_input_kwh") val inverterInputKwh: Double = 0.0,
+    @SerializedName("inverter_output_kwh") val inverterOutputKwh: Double = 0.0,
+    @SerializedName("inverter_metrics_available") val inverterMetricsAvailable: Boolean = false,
     @SerializedName("grid_export_kwh") val gridExportKwh: Double,
     @SerializedName("grid_import_t1_kwh") val gridImportT1Kwh: Double,
     @SerializedName("grid_import_t2_kwh") val gridImportT2Kwh: Double,
+    @SerializedName("grid_battery_charge_t1_kwh") val gridBatteryChargeT1Kwh: Double = 0.0,
+    @SerializedName("grid_battery_charge_t2_kwh") val gridBatteryChargeT2Kwh: Double = 0.0,
+    @SerializedName("grid_battery_charge_kwh") val gridBatteryChargeKwh: Double = 0.0,
+    @SerializedName("battery_from_grid_kwh") val batteryFromGridKwh: Double = 0.0,
+    @SerializedName("battery_from_pv_kwh") val batteryFromPvKwh: Double = 0.0,
+    @SerializedName("battery_ac_kwh") val batteryAcKwh: Double = 0.0,
+    @SerializedName("house_grid_import_kwh") val houseGridImportKwh: Double = 0.0,
+    @SerializedName("grid_battery_losses_kwh") val gridBatteryLossesKwh: Double = 0.0,
     @SerializedName("house_consumption_kwh") val houseConsumptionKwh: Double,
+    @SerializedName("cost_t1_pln") val costT1Pln: Double,
+    @SerializedName("cost_t2_pln") val costT2Pln: Double,
     @SerializedName("cost_g12w_pln") val costG12wPln: Double,
     @SerializedName("cost_g11_pln") val costG11Pln: Double,
     @SerializedName("period_savings_pln") val periodSavingsPln: Double
@@ -175,6 +205,19 @@ data class SolarStringDay(
     @SerializedName("pv2_kwh") val pv2Kwh: Double
 )
 
+data class HourlyPowerItem(
+    val hour: Int,
+    @SerializedName("production_w") val productionW: Double,
+    @SerializedName("consumption_w") val consumptionW: Double
+)
+
+data class HourlyPowerResponse(
+    val date: String,
+    val series: List<HourlyPowerItem>,
+    @SerializedName("pv_kwh") val pvKwh: Double,
+    @SerializedName("consumption_kwh") val consumptionKwh: Double
+)
+
 data class SolarStringsResponse(
     val from: String,
     val to: String,
@@ -185,6 +228,19 @@ data class SolarStringsResponse(
     @SerializedName("pv2_pct") val pv2Pct: Double,
     @SerializedName("days_included") val daysIncluded: Int,
     val series: List<SolarStringDay>
+)
+
+data class MonthlyProductionMonth(
+    val month: Int,
+    @SerializedName("pv_kwh") val pvKwh: Double,
+    @SerializedName("pv1_kwh") val pv1Kwh: Double,
+    @SerializedName("pv2_kwh") val pv2Kwh: Double
+)
+
+data class MonthlyProductionResponse(
+    val year: Int,
+    @SerializedName("total_kwh") val totalKwh: Double,
+    val series: List<MonthlyProductionMonth>
 )
 
 data class HourPrice(

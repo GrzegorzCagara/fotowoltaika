@@ -2,15 +2,23 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, time, timezone
 from zoneinfo import ZoneInfo
 import asyncio
+import logging
 import threading
 import time
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from auth import verify_api_token
-from sqlalchemy import create_engine, text
-from sqlalchemy.orm import sessionmaker
-from models import Base, TelemetryRaw, DailyEnergyStats, DailyBatteryHealth
-from collector import DeyeCollector, DATABASE_URL, SessionLocal
+from sqlalchemy import text
+from models import Base, TelemetryRaw, DailyEnergyStats, DailyBatteryHealth, BackfillState
+from collector import DeyeCollector, DATABASE_URL, engine, SessionLocal, backfill_grid_charge_stats
+from energy_flow import (
+    ETA_CH,
+    ETA_DIS,
+    ETA_PV,
+    ENERGY_FLOW_ESTIMATE_NOTE,
+    battery_period_metrics,
+    house_consumption_ac_kwh,
+)
 from g12w_calculator import G12WCalculator
 from advisor import NightChargingAdvisor
 from diagnostics import SystemDiagnostics
@@ -21,8 +29,8 @@ from energy_prices import build_sales_snapshot, refresh_sales_data
 from report import build_report_pdf
 from battery_health import BatteryHealthTracker, backfill_battery_health
 
-# Initialize database session
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+# Initialize database session using the single shared SQLite engine
+# (WAL + busy_timeout are configured in collector.py).
 Base.metadata.create_all(bind=engine)
 
 
@@ -32,37 +40,38 @@ def _ensure_daily_pv_columns(bind):
         columns = [row[1] for row in conn.execute(text("PRAGMA table_info(daily_energy_stats)")).fetchall()]
         if not columns:
             return
-        if "pv1_kwh" not in columns:
-            conn.execute(text("ALTER TABLE daily_energy_stats ADD COLUMN pv1_kwh FLOAT DEFAULT 0.0"))
-        if "pv2_kwh" not in columns:
-            conn.execute(text("ALTER TABLE daily_energy_stats ADD COLUMN pv2_kwh FLOAT DEFAULT 0.0"))
+        for col in (
+            "pv1_kwh",
+            "pv2_kwh",
+            "grid_battery_charge_t1_kwh",
+            "grid_battery_charge_t2_kwh",
+            "battery_from_grid_kwh",
+            "grid_charge_pool_kwh",
+        ):
+            if col not in columns:
+                conn.execute(text(f"ALTER TABLE daily_energy_stats ADD COLUMN {col} FLOAT DEFAULT 0.0"))
         conn.commit()
 
 
 _ensure_daily_pv_columns(engine)
-SessionLocalMaker = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+SessionLocalMaker = SessionLocal
 calculator = G12WCalculator()
-advisor = NightChargingAdvisor()
-diagnostics = SystemDiagnostics(battery_capacity_kwh=16.0)
 forecaster = PVForecaster()
+advisor = NightChargingAdvisor(forecaster=forecaster)
 range_calculator = BatteryRangeCalculator(battery_capacity_kwh=16.0, reserve_soc=15.0)
 health_tracker = BatteryHealthTracker(
     capacity_kwh=16.0,
     nominal_cycles=6000,
     eol_soh_pct=80.0
 )
+diagnostics = SystemDiagnostics(battery_capacity_kwh=16.0, health_tracker=health_tracker)
 
-# Tariff rates (brutto PLN/kWh)
-RATE_T1 = 0.7221
-RATE_T2 = 0.5271
-RATE_G11 = 0.6189
+# Tariff rates (brutto PLN/kWh) - single source of truth for bills.
+# G11 from invoice; G12W provisional until the first invoice arrives.
+RATE_T1 = 1.29
+RATE_T2 = 0.68
+RATE_G11 = 1.09
 
-# Battery (AC-side stats)
-BATTERY_CAPACITY_KWH = 16.0
-BATTERY_RESERVE_SOC = 15.0
-USABLE_BATTERY_KWH = BATTERY_CAPACITY_KWH * (1.0 - BATTERY_RESERVE_SOC / 100.0)
-ETA_CH = 0.96  # estimated charger AC->DC efficiency (charging losses)
-ETA_DIS = 0.92  # estimated discharge DC->AC efficiency (discharge losses)
 # Below this length dSOC noise dominates the round-trip figure (PLAN-obliczenia.md 9.3),
 # so short ranges fall back to their containing month.
 MIN_EFFICIENCY_DAYS = 7
@@ -70,6 +79,28 @@ MIN_EFFICIENCY_DAYS = 7
 REFRESH_INTERVAL_S = 20 * 60
 
 WARSAW = ZoneInfo("Europe/Warsaw")
+logger = logging.getLogger("DeyeMonitor")
+
+
+def _localize_utc(ts):
+    """Convert a naive UTC datetime (as stored in SQLite) to Warsaw time."""
+    return ts.replace(tzinfo=timezone.utc).astimezone(WARSAW)
+
+
+def _local_today():
+    """Current calendar date in Warsaw, independent of server timezone."""
+    return datetime.now(WARSAW).date()
+
+
+def _local_day_bounds_utc(day):
+    """Naive-UTC [start, end) bounds for a Warsaw local calendar day."""
+    start_local = datetime.combine(day, datetime.min.time()).replace(tzinfo=WARSAW)
+    end_local = datetime.combine(day + timedelta(days=1), datetime.min.time()).replace(tzinfo=WARSAW)
+    return (
+        start_local.astimezone(timezone.utc).replace(tzinfo=None),
+        end_local.astimezone(timezone.utc).replace(tzinfo=None),
+    )
+
 
 def _pv_actual_w_by_hour(db, target_date):
     """Average produced PV power (W) per delivery hour for the given local day.
@@ -98,6 +129,76 @@ def _pv_actual_w_by_hour(db, target_date):
 
     return {h: round(sums / cnt) for h, (sums, cnt) in buckets.items() if cnt > 0}
 
+MAX_HOURLY_POWER_GAP_S = 600
+
+
+def _house_power_ac_w(row):
+    """Instantaneous AC-side house load from the inverter power registers.
+
+    Mirrors house_consumption_ac_kwh() so the hourly chart does not use the
+    derived register 653 (which mixes DC battery flow with AC grid flow).
+    """
+    pv_w = (row.pv1_power or 0.0) + (row.pv2_power or 0.0)
+    bat_w = row.battery_power or 0.0
+    grid_w = row.grid_power or 0.0
+    return max(0.0, (
+        pv_w * ETA_PV
+        + max(bat_w, 0.0) * ETA_DIS
+        - max(-bat_w, 0.0) / ETA_CH
+        + grid_w
+    ))
+
+
+def _hourly_power(db, target_date):
+    """Average power and integrated energy per local delivery hour.
+
+    Averages (W) feed the bars; energy (kWh) is integrated with the trapezoid
+    rule only across real sample intervals (<= 600 s), so a partial hour or
+    an isolated glitch sample is not counted as a full hour.
+    """
+    midnight_local = datetime.combine(target_date, datetime.min.time()).replace(tzinfo=WARSAW)
+    start_utc = midnight_local.astimezone(timezone.utc).replace(tzinfo=None)
+
+    rows = (
+        db.query(TelemetryRaw)
+        .filter(TelemetryRaw.timestamp >= start_utc, TelemetryRaw.timestamp < start_utc + timedelta(days=1, hours=4))
+        .order_by(TelemetryRaw.timestamp.asc())
+        .all()
+    )
+
+    buckets = {}
+    energies = {}
+    prev_local = prev_pv = prev_house = None
+    for r in rows:
+        local = r.timestamp.replace(tzinfo=timezone.utc).astimezone(WARSAW)
+        if local.date() != target_date:
+            prev_local = None
+            continue
+        pv_w = (r.pv1_power or 0.0) + (r.pv2_power or 0.0)
+        house_w = _house_power_ac_w(r)
+        b = buckets.setdefault(local.hour, [0.0, 0.0, 0])
+        b[0] += pv_w
+        b[1] += house_w
+        b[2] += 1
+
+        if prev_local is not None:
+            gap = (local - prev_local).total_seconds()
+            if 0 < gap <= MAX_HOURLY_POWER_GAP_S:
+                mid_local = prev_local + (local - prev_local) / 2
+                e = energies.setdefault(mid_local.hour, [0.0, 0.0])
+                factor = gap / 3600000.0
+                e[0] += ((prev_pv + pv_w) / 2.0) * factor
+                e[1] += ((prev_house + house_w) / 2.0) * factor
+        prev_local, prev_pv, prev_house = local, pv_w, house_w
+
+    result = {}
+    for h, (pv_sum, house_sum, cnt) in buckets.items():
+        e = energies.get(h, (0.0, 0.0))
+        result[h] = (pv_sum / cnt, house_sum / cnt, e[0], e[1])
+    for h, e in energies.items():
+        result.setdefault(h, (0.0, 0.0, e[0], e[1]))
+    return result
+
 def _soc_at(db, local_dt):
     """Battery SOC (%) nearest before the given local datetime, or None."""
     when_utc = local_dt.replace(tzinfo=WARSAW).astimezone(timezone.utc).replace(tzinfo=None)
@@ -109,34 +210,133 @@ def _soc_at(db, local_dt):
     )
     return row.soc if row else None
 
-def _battery_efficiency(records, soc_start, soc_end):
-    """Real AC-to-AC round-trip battery efficiency corrected for SOC drift.
+_INVERTER_METRICS_NOTE = (
+    "Rejestr 653 (house_power) jest wyliczany przez falownik jako "
+    "pv1 + pv2 + battery_power + grid_power, więc bilans zacisków daje "
+    "zawsze ~0 strat i ~100% i nie mierzy sprawności konwersji falownika; "
+    "przepływy baterii są rozliczane osobno w metrykach magazynu."
+)
 
-    The inverter reports battery energy at the DC terminals, so naive
-    E_out/E_in (e.g. 83.8/86.4 = 97%) overstates the real round trip.
-    Rebuild the AC-side balance first (charge through a ~96% charger,
-    discharge through a ~92% inverter), then apply the SOC-corrected formula
 
-        n = (E_out_ac + dSOC * C_usable * eta_dis) / E_in_ac
+def _inverter_metrics_unavailable():
+    """Inverter conversion metrics cannot be separated from these registers.
 
-    where dSOC = (soc_end - soc_start) / 100, since soc is stored in
-    percent. Real AC-to-AC lands around 80-88%, not 97-100%.
+    The load register is derived from the same balance, so a non-tautological
+    inverter loss/efficiency is not observable. Return compatible numeric
+    zeros plus an explicit availability flag instead of a fake 99-100%.
     """
-    e_in = sum(r.battery_charge_kwh for r in records)
-    e_out = sum(r.battery_discharge_kwh for r in records)
-    if e_in <= 0:
-        return 0.0, e_in, e_out
-    e_in_ac = e_in / ETA_CH
-    e_out_ac = e_out * ETA_DIS
-    if soc_start is None or soc_end is None:
-        eff = (e_out_ac / e_in_ac) * 100.0
+    return {
+        "inverter_losses_kwh": 0.0,
+        "inverter_efficiency_pct": 0.0,
+        "inverter_input_kwh": 0.0,
+        "inverter_output_kwh": 0.0,
+        "inverter_metrics_available": False,
+        "inverter_metrics_note": _INVERTER_METRICS_NOTE,
+    }
+
+
+def _house_ac_kwh(record):
+    """Canonical AC-side house consumption for one DailyEnergyStats row."""
+    return house_consumption_ac_kwh(
+        getattr(record, "pv_kwh", 0.0),
+        getattr(record, "battery_charge_kwh", 0.0),
+        getattr(record, "battery_discharge_kwh", 0.0),
+        (getattr(record, "grid_import_t1_kwh", 0.0) or 0.0)
+        + (getattr(record, "grid_import_t2_kwh", 0.0) or 0.0),
+        getattr(record, "grid_export_kwh", 0.0),
+    )
+
+
+def _battery_metrics_for_range(db, d_from, d_to, records=None):
+    """Battery metrics for a period from the canonical accounting helper.
+
+    Losses and delta SOC use the requested range boundaries. The AC-to-AC
+    efficiency applies the min-7-days rule: short ranges borrow the
+    containing month-to-date range (PLAN-obliczenia.md 9.3) so every view
+    reports the same figure.
+    """
+    if records is None:
+        records = (
+            db.query(DailyEnergyStats)
+            .filter(DailyEnergyStats.date >= d_from, DailyEnergyStats.date <= d_to)
+            .all()
+        )
+    soc_start, soc_end = _boundary_soc(db, d_from, d_to)
+    metrics = battery_period_metrics(records, soc_start, soc_end)
+
+    eff_from, eff_to = _efficiency_range(d_from, d_to)
+    if (eff_from, eff_to) != (d_from, d_to):
+        eff_records = (
+            db.query(DailyEnergyStats)
+            .filter(DailyEnergyStats.date >= eff_from, DailyEnergyStats.date <= eff_to)
+            .all()
+        )
+        eff_soc_start, eff_soc_end = _boundary_soc(db, eff_from, eff_to)
+        eff_metrics = battery_period_metrics(eff_records, eff_soc_start, eff_soc_end)
+        metrics["battery_efficiency_pct"] = eff_metrics["battery_efficiency_pct"]
+        metrics["battery_efficiency_soc_corrected"] = eff_metrics["battery_soc_corrected"]
+        metrics["battery_efficiency_from"] = eff_from.isoformat()
+        metrics["battery_efficiency_to"] = eff_to.isoformat()
     else:
-        corr = ((soc_end - soc_start) / 100.0) * USABLE_BATTERY_KWH * ETA_DIS
-        eff = ((e_out_ac + corr) / e_in_ac) * 100.0
-    return round(min(100.0, max(0.0, eff)), 1), e_in, e_out
+        metrics["battery_efficiency_soc_corrected"] = metrics["battery_soc_corrected"]
+        metrics["battery_efficiency_from"] = d_from.isoformat()
+        metrics["battery_efficiency_to"] = d_to.isoformat()
+    return metrics
+
+def _energy_flow_totals(records):
+    grid_charge_t1 = sum((getattr(r, "grid_battery_charge_t1_kwh", 0.0) or 0.0) for r in records)
+    grid_charge_t2 = sum((getattr(r, "grid_battery_charge_t2_kwh", 0.0) or 0.0) for r in records)
+    grid_charge = grid_charge_t1 + grid_charge_t2
+    bat_dch = sum((r.battery_discharge_kwh or 0.0) for r in records)
+    battery_ac = bat_dch * ETA_DIS
+    battery_from_grid = min(
+        battery_ac,
+        sum((getattr(r, "battery_from_grid_kwh", 0.0) or 0.0) for r in records),
+    )
+    grid_import = sum(
+        (r.grid_import_t1_kwh or 0.0) + (r.grid_import_t2_kwh or 0.0)
+        for r in records
+    )
+    return {
+        "grid_battery_charge_t1_kwh": grid_charge_t1,
+        "grid_battery_charge_t2_kwh": grid_charge_t2,
+        "grid_battery_charge_kwh": grid_charge,
+        "battery_from_grid_kwh": battery_from_grid,
+        "battery_from_pv_kwh": max(0.0, battery_ac - battery_from_grid),
+        "battery_ac_kwh": battery_ac,
+        "house_grid_import_kwh": max(0.0, grid_import - grid_charge),
+        "grid_battery_losses_kwh": max(0.0, grid_charge - battery_from_grid),
+    }
+
+
+def _energy_flow_payload(records):
+    flow = {key: round(value, 2) for key, value in _energy_flow_totals(records).items()}
+    flow["energy_flow_estimated"] = True
+    flow["energy_flow_note"] = ENERGY_FLOW_ESTIMATE_NOTE
+    return flow
+
+
+def _soc_first_in_range(db, d_from, d_to):
+    """Earliest SOC sample inside the local date range, or None."""
+    start_local = datetime.combine(d_from, datetime.min.time())
+    end_local = datetime.combine(d_to + timedelta(days=1), datetime.min.time())
+    start_utc = start_local.replace(tzinfo=WARSAW).astimezone(timezone.utc).replace(tzinfo=None)
+    end_utc = end_local.replace(tzinfo=WARSAW).astimezone(timezone.utc).replace(tzinfo=None)
+    row = (
+        db.query(TelemetryRaw.soc)
+        .filter(TelemetryRaw.timestamp >= start_utc, TelemetryRaw.timestamp < end_utc)
+        .order_by(TelemetryRaw.timestamp.asc())
+        .first()
+    )
+    return row.soc if row else None
+
 
 def _boundary_soc(db, d_from, d_to):
     soc_start = _soc_at(db, datetime.combine(d_from, datetime.min.time()))
+    if soc_start is None:
+        # No telemetry before the range (start of collection / fresh install):
+        # fall back to the first sample that actually belongs to the range.
+        soc_start = _soc_first_in_range(db, d_from, d_to)
     soc_end = _soc_at(db, datetime.combine(d_to + timedelta(days=1), datetime.min.time()))
     return soc_start, soc_end
 
@@ -160,8 +360,8 @@ def _sales_refresher_loop():
                 refresh_sales_data(db)
             finally:
                 db.close()
-        except Exception as exc:
-            print(f"energy-prices refresh failed: {exc}")
+        except Exception:
+            logger.exception("energy-prices refresh failed")
         time.sleep(REFRESH_INTERVAL_S)
 
 @asynccontextmanager
@@ -174,10 +374,13 @@ async def lifespan(app: FastAPI):
                 filled = backfill_pv_strings(db)
                 if filled:
                     print(f"pv strings: backfilled {filled} days")
+                grid_filled = backfill_grid_charge_stats(db)
+                if grid_filled:
+                    print(f"grid charging: backfilled {grid_filled} days")
             finally:
                 db.close()
-        except Exception as exc:
-            print(f"backfill failed: {exc}")
+        except Exception:
+            logger.exception("backfill failed")
 
     collector = DeyeCollector(health_tracker=health_tracker)
     collector_task = asyncio.create_task(collector.run())
@@ -200,35 +403,42 @@ def get_db():
 POLL_INTERVAL_S = 10  # fallback window when telemetry gaps are abnormal
 
 def _pv_energy_by_day(db, d_from, d_to):
-    """Integrate pv1/pv2 power (W) over time (trapezoid rule) and bucket by day."""
+    """Integrate pv1/pv2 power (W) over time (trapezoid rule) and bucket by local day.
+
+    Streams rows in batches so long ranges do not hold all telemetry in memory.
+    """
     if d_from > d_to:
         d_from, d_to = d_to, d_from
-    start = datetime.combine(d_from, datetime.min.time())
-    end = datetime.combine(d_to + timedelta(days=1), datetime.min.time())
+    start, _ = _local_day_bounds_utc(d_from)
+    _, end = _local_day_bounds_utc(d_to)
 
     rows = (
-        db.query(TelemetryRaw)
+        db.query(
+            TelemetryRaw.timestamp,
+            TelemetryRaw.pv1_power,
+            TelemetryRaw.pv2_power,
+        )
         .filter(TelemetryRaw.timestamp >= start, TelemetryRaw.timestamp < end)
         .order_by(TelemetryRaw.timestamp.asc())
-        .all()
+        .yield_per(1000)
     )
 
     days = {}
-    prev = None
-    for r in rows:
-        if prev is None:
-            prev = r
-            continue
-        gap = (r.timestamp - prev.timestamp).total_seconds()
-        if 0 < gap <= 600:
-            e1 = ((prev.pv1_power + r.pv1_power) / 2.0) * gap / 3600000.0
-            e2 = ((prev.pv2_power + r.pv2_power) / 2.0) * gap / 3600000.0
-            day = r.timestamp.date()
-            if day not in days:
-                days[day] = [0.0, 0.0]
-            days[day][0] += e1
-            days[day][1] += e2
-        prev = r
+    prev_ts = prev_pv1 = prev_pv2 = None
+    for ts, pv1, pv2 in rows:
+        pv1 = pv1 or 0.0
+        pv2 = pv2 or 0.0
+        if prev_ts is not None:
+            gap = (ts - prev_ts).total_seconds()
+            if 0 < gap <= 600:
+                e1 = ((prev_pv1 + pv1) / 2.0) * gap / 3600000.0
+                e2 = ((prev_pv2 + pv2) / 2.0) * gap / 3600000.0
+                day = _localize_utc(ts).date()
+                if day not in days:
+                    days[day] = [0.0, 0.0]
+                days[day][0] += e1
+                days[day][1] += e2
+        prev_ts, prev_pv1, prev_pv2 = ts, pv1, pv2
     return days
 
 def backfill_pv_strings(db):
@@ -238,20 +448,22 @@ def backfill_pv_strings(db):
     rebuild pv1/pv2 from raw (trapezoid integration) once so the
     /stats/solar-strings endpoint never has to rescan raw telemetry.
     """
+    if db.query(BackfillState).filter_by(name="pv_strings").first():
+        return 0
     rows = db.query(DailyEnergyStats).filter(DailyEnergyStats.pv_kwh > 0).all()
     targets = [r for r in rows if not (r.pv1_kwh or 0.0) and not (r.pv2_kwh or 0.0)]
-    if not targets:
-        return 0
-    d_from = min(r.date for r in targets)
-    d_to = max(r.date for r in targets)
-    days = _pv_energy_by_day(db, d_from, d_to)
     filled = 0
-    for r in targets:
-        v = days.get(r.date)
-        if v:
-            r.pv1_kwh = round(v[0], 4)
-            r.pv2_kwh = round(v[1], 4)
-            filled += 1
+    if targets:
+        d_from = min(r.date for r in targets)
+        d_to = max(r.date for r in targets)
+        days = _pv_energy_by_day(db, d_from, d_to)
+        for r in targets:
+            v = days.get(r.date)
+            if v:
+                r.pv1_kwh = round(v[0], 4)
+                r.pv2_kwh = round(v[1], 4)
+                filled += 1
+    db.add(BackfillState(name="pv_strings"))
     db.commit()
     return filled
 
@@ -324,6 +536,33 @@ def get_solar_strings_stats(
         "series": series
     }
 
+@api.get("/api/v1/stats/monthly-production")
+def get_monthly_production(year: int = Query(..., ge=2000, le=2100), db = Depends(get_db)):
+    d_from = date(year, 1, 1)
+    d_to = date(year, 12, 31)
+    rows = (
+        db.query(DailyEnergyStats)
+        .filter(DailyEnergyStats.date >= d_from, DailyEnergyStats.date <= d_to)
+        .all()
+    )
+    months = {m: [0.0, 0.0, 0.0] for m in range(1, 13)}
+    for r in rows:
+        m = r.date.month
+        months[m][0] += (r.pv_kwh or 0.0)
+        months[m][1] += (r.pv1_kwh or 0.0)
+        months[m][2] += (r.pv2_kwh or 0.0)
+    series = [
+        {
+            "month": m,
+            "pv_kwh": round(months[m][0], 2),
+            "pv1_kwh": round(months[m][1], 2),
+            "pv2_kwh": round(months[m][2], 2)
+        }
+        for m in range(1, 13)
+    ]
+    total = round(sum(s["pv_kwh"] for s in series), 2)
+    return {"year": year, "total_kwh": total, "series": series}
+
 @api.get("/api/v1/live")
 def get_live_data(db = Depends(get_db)):
     latest = db.query(TelemetryRaw).order_by(TelemetryRaw.timestamp.desc()).first()
@@ -371,12 +610,19 @@ def get_daily_stats(date_str: str = Query(..., alias="date", description="Format
     grid_exp = stats.grid_export_kwh if stats else 0.0
     t1 = stats.grid_import_t1_kwh if stats else 0.0
     t2 = stats.grid_import_t2_kwh if stats else 0.0
-    house = stats.house_consumption_kwh if stats else 0.0
+    house = _house_ac_kwh(stats) if stats else 0.0
+    flow = _energy_flow_payload([stats] if stats else [])
 
-    battery_efficiency_pct = round((bat_dch / bat_ch * 100.0), 1) if bat_ch > 0 else 0.0
-    battery_losses_kwh = round(max(0.0, bat_ch - bat_dch), 2)
+    battery_metrics = _battery_metrics_for_range(
+        db, target_date, target_date, [stats] if stats else []
+    )
+    battery_efficiency_pct = battery_metrics["battery_efficiency_pct"]
+    battery_losses_kwh = battery_metrics["battery_losses_kwh"]
+    inverter_metrics = _inverter_metrics_unavailable()
 
-    cost_g12w = (t1 * RATE_T1) + (t2 * RATE_T2)
+    cost_t1 = t1 * RATE_T1
+    cost_t2 = t2 * RATE_T2
+    cost_g12w = cost_t1 + cost_t2
     cost_g11 = (t1 + t2) * RATE_G11
     savings_vs_g11 = max(0.0, cost_g11 - cost_g12w)
     self_consumed_pv = max(0.0, pv - grid_exp)
@@ -385,15 +631,24 @@ def get_daily_stats(date_str: str = Query(..., alias="date", description="Format
 
     return {
         "date": date_str,
+        **flow,
         "pv_kwh": pv,
         "battery_charge_kwh": bat_ch,
         "battery_discharge_kwh": bat_dch,
         "battery_efficiency_pct": battery_efficiency_pct,
         "battery_losses_kwh": battery_losses_kwh,
+        "battery_delta_soc_kwh": battery_metrics["battery_delta_soc_kwh"],
+        "battery_soc_corrected": battery_metrics["battery_soc_corrected"],
+        "battery_efficiency_soc_corrected": battery_metrics["battery_efficiency_soc_corrected"],
+        "battery_efficiency_from": battery_metrics["battery_efficiency_from"],
+        "battery_efficiency_to": battery_metrics["battery_efficiency_to"],
+        **inverter_metrics,
         "grid_export_kwh": grid_exp,
         "grid_import_t1_kwh": t1,
         "grid_import_t2_kwh": t2,
         "house_consumption_kwh": house,
+        "cost_t1_pln": round(cost_t1, 2),
+        "cost_t2_pln": round(cost_t2, 2),
         "cost_g12w_pln": round(cost_g12w, 2),
         "cost_g11_pln": round(cost_g11, 2),
         "today_savings_pln": round(total_day_savings, 2)
@@ -409,23 +664,17 @@ def _compute_summary(db, d_from, d_to):
     grid_exp = sum(r.grid_export_kwh for r in records)
     t1 = sum(r.grid_import_t1_kwh for r in records)
     t2 = sum(r.grid_import_t2_kwh for r in records)
-    house = sum(r.house_consumption_kwh for r in records)
+    house = sum(_house_ac_kwh(r) for r in records)
+    flow = _energy_flow_payload(records)
 
-    eff_from, eff_to = _efficiency_range(d_from, d_to)
-    if (eff_from, eff_to) == (d_from, d_to):
-        eff_records = records
-    else:
-        eff_records = (
-            db.query(DailyEnergyStats)
-            .filter(DailyEnergyStats.date >= eff_from, DailyEnergyStats.date <= eff_to)
-            .all()
-        )
+    battery_metrics = _battery_metrics_for_range(db, d_from, d_to, records)
+    battery_efficiency_pct = battery_metrics["battery_efficiency_pct"]
+    battery_losses_kwh = battery_metrics["battery_losses_kwh"]
+    inverter_metrics = _inverter_metrics_unavailable()
 
-    soc_start, soc_end = _boundary_soc(db, eff_from, eff_to)
-    battery_efficiency_pct, _, _ = _battery_efficiency(eff_records, soc_start, soc_end)
-    battery_losses_kwh = round(max(0.0, bat_ch - bat_dch), 2)
-
-    cost_g12w = (t1 * RATE_T1) + (t2 * RATE_T2)
+    cost_t1 = t1 * RATE_T1
+    cost_t2 = t2 * RATE_T2
+    cost_g12w = cost_t1 + cost_t2
     cost_g11 = (t1 + t2) * RATE_G11
     savings_vs_g11 = max(0.0, cost_g11 - cost_g12w)
     self_consumed_pv = max(0.0, pv - grid_exp)
@@ -435,15 +684,24 @@ def _compute_summary(db, d_from, d_to):
     return {
         "from": d_from.isoformat(),
         "to": d_to.isoformat(),
+        **flow,
         "pv_kwh": pv,
         "battery_charge_kwh": bat_ch,
         "battery_discharge_kwh": bat_dch,
         "battery_efficiency_pct": battery_efficiency_pct,
         "battery_losses_kwh": battery_losses_kwh,
+        "battery_delta_soc_kwh": battery_metrics["battery_delta_soc_kwh"],
+        "battery_soc_corrected": battery_metrics["battery_soc_corrected"],
+        "battery_efficiency_soc_corrected": battery_metrics["battery_efficiency_soc_corrected"],
+        "battery_efficiency_from": battery_metrics["battery_efficiency_from"],
+        "battery_efficiency_to": battery_metrics["battery_efficiency_to"],
+        **inverter_metrics,
         "grid_export_kwh": grid_exp,
         "grid_import_t1_kwh": t1,
         "grid_import_t2_kwh": t2,
         "house_consumption_kwh": house,
+        "cost_t1_pln": round(cost_t1, 2),
+        "cost_t2_pln": round(cost_t2, 2),
         "cost_g12w_pln": round(cost_g12w, 2),
         "cost_g11_pln": round(cost_g11, 2),
         "period_savings_pln": round(total_period_savings, 2)
@@ -502,23 +760,55 @@ def get_battery_efficiency_stats(
             query = query.filter(DailyEnergyStats.date >= d_from, DailyEnergyStats.date <= d_to)
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
-    
-    records = query.all()
-    total_charged = sum(r.battery_charge_kwh for r in records)
-    total_discharged = sum(r.battery_discharge_kwh for r in records)
 
-    if from_date and to_date:
-        soc_start, soc_end = _boundary_soc(db, d_from, d_to)
-        efficiency, _, _ = _battery_efficiency(records, soc_start, soc_end)
+    records = query.all()
+    if records:
+        if not (from_date and to_date):
+            dates = [r.date for r in records]
+            d_from, d_to = min(dates), max(dates)
+        metrics = _battery_metrics_for_range(db, d_from, d_to, records)
     else:
-        efficiency, _, _ = _battery_efficiency(records, None, None)
-    losses = round(max(0.0, total_charged - total_discharged), 2)
+        metrics = battery_period_metrics([], None, None)
+        metrics["battery_efficiency_soc_corrected"] = False
+        metrics["battery_efficiency_from"] = None
+        metrics["battery_efficiency_to"] = None
 
     return {
-        "total_charged_kwh": round(total_charged, 2),
-        "total_discharged_kwh": round(total_discharged, 2),
-        "battery_efficiency_pct": efficiency,
-        "battery_losses_kwh": losses,
+        "total_charged_kwh": round(metrics["battery_charge_kwh"], 2),
+        "total_discharged_kwh": round(metrics["battery_discharge_kwh"], 2),
+        "battery_efficiency_pct": metrics["battery_efficiency_pct"],
+        "battery_losses_kwh": metrics["battery_losses_kwh"],
+        "battery_delta_soc_kwh": metrics["battery_delta_soc_kwh"],
+        "battery_soc_corrected": metrics["battery_soc_corrected"],
+        "battery_efficiency_soc_corrected": metrics["battery_efficiency_soc_corrected"],
+        "battery_efficiency_from": metrics["battery_efficiency_from"],
+        "battery_efficiency_to": metrics["battery_efficiency_to"],
+        "records_count": len(records)
+    }
+
+@api.get("/api/v1/inverter/efficiency")
+def get_inverter_efficiency_stats(
+    from_date: str = Query(None, alias="from"),
+    to_date: str = Query(None, alias="to"),
+    db = Depends(get_db)
+):
+    query = db.query(DailyEnergyStats)
+    if from_date and to_date:
+        try:
+            d_from = date.fromisoformat(from_date)
+            d_to = date.fromisoformat(to_date)
+            query = query.filter(DailyEnergyStats.date >= d_from, DailyEnergyStats.date <= d_to)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+
+    records = query.all()
+    return {
+        "total_input_kwh": 0.0,
+        "total_output_kwh": 0.0,
+        "inverter_efficiency_pct": 0.0,
+        "inverter_losses_kwh": 0.0,
+        "inverter_metrics_available": False,
+        "inverter_metrics_note": _INVERTER_METRICS_NOTE,
         "records_count": len(records)
     }
 
@@ -539,10 +829,11 @@ def get_battery_health(db = Depends(get_db)):
         "high_crate_min": round(sum(r.minutes_high_crate for r in rows), 1),
     }
 
-    cum_weighted = 0.0
+    cumulative_weighted = sum((r.weighted_discharge_kwh or 0.0) for r in rows[:-90])
+    cum_weighted = cumulative_weighted
     daily = []
     for r in rows[-90:]:
-        cum_weighted += r.weighted_discharge_kwh
+        cum_weighted += r.weighted_discharge_kwh or 0.0
         daily.append({
             "date": r.date.isoformat(),
             "discharge_kwh": round(r.discharge_kwh or 0.0, 2),
@@ -592,7 +883,7 @@ def get_system_diagnostics(db = Depends(get_db)):
 @api.get("/api/v1/forecast")
 def get_pv_forecast(db = Depends(get_db)):
     forecast = forecaster.get_forecast()
-    actual = _pv_actual_w_by_hour(db, date.today())
+    actual = _pv_actual_w_by_hour(db, _local_today())
     for item in forecast.get("hourly_forecast", []):
         try:
             h = int(item["time"][11:13])
@@ -601,6 +892,38 @@ def get_pv_forecast(db = Depends(get_db)):
         item["actual_w"] = actual.get(h) if h is not None else None
     return forecast
 
+
+@api.get("/api/v1/stats/hourly-power")
+def get_hourly_power(
+    date_str: str = Query(..., alias="date", description="Format YYYY-MM-DD"),
+    db = Depends(get_db)
+):
+    try:
+        target_date = date.fromisoformat(date_str)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+
+    powers = _hourly_power(db, target_date)
+    series = []
+    pv_kwh = 0.0
+    consumption_kwh = 0.0
+    for h in range(24):
+        pv_w, house_w, pv_e, house_e = powers.get(h, (0.0, 0.0, 0.0, 0.0))
+        pv_kwh += pv_e
+        consumption_kwh += house_e
+        series.append({
+            "hour": h,
+            "production_w": round(pv_w, 1),
+            "consumption_w": round(house_w, 1)
+        })
+
+    return {
+        "date": target_date.isoformat(),
+        "series": series,
+        "pv_kwh": round(pv_kwh, 2),
+        "consumption_kwh": round(consumption_kwh, 2)
+    }
+
 @api.get("/api/v1/battery/range")
 def get_battery_range(db = Depends(get_db)):
     return range_calculator.calculate_range(db)
@@ -608,46 +931,69 @@ def get_battery_range(db = Depends(get_db)):
 @api.get("/api/v1/self-sufficiency")
 def get_self_sufficiency(db = Depends(get_db)):
     records = db.query(DailyEnergyStats).order_by(DailyEnergyStats.date.desc()).all()
-    
-    today_record = records[0] if records else None
-    today_self_suff = 0.0
-    if today_record and (today_record.house_consumption_kwh or 0.0) > 0:
-        import_today = (today_record.grid_import_t1_kwh or 0.0) + (today_record.grid_import_t2_kwh or 0.0)
-        self_consumed = max(0.0, today_record.house_consumption_kwh - import_today)
-        today_self_suff = round(min(100.0, (self_consumed / today_record.house_consumption_kwh) * 100.0), 1)
 
-    current_month = datetime.utcnow().strftime("%Y-%m")
-    month_records = [r for r in records if r.date.strftime("%Y-%m") == current_month]
-    month_house = sum((r.house_consumption_kwh or 0.0) for r in month_records)
-    month_import = sum(((r.grid_import_t1_kwh or 0.0) + (r.grid_import_t2_kwh or 0.0)) for r in month_records)
+    def grid_sourced_home(record):
+        flow = _energy_flow_totals([record])
+        return flow["house_grid_import_kwh"] + flow["battery_from_grid_kwh"]
+
+    def day_import_kwh(record):
+        return (record.grid_import_t1_kwh or 0.0) + (record.grid_import_t2_kwh or 0.0)
+
+    def day_is_grid_free(record):
+        return day_import_kwh(record) < 0.2
+
+    # Use the Polish local calendar day for "today" and the current month;
+    # UTC midnight would shift the boundary on the first/last day of a month.
+    today_local = datetime.now(WARSAW).date()
+    records_by_date = {r.date: r for r in records}
+
+    today_record = records_by_date.get(today_local)
+    today_house = _house_ac_kwh(today_record) if today_record else 0.0
+    today_self_suff = 0.0
+    if today_house > 0:
+        import_today = grid_sourced_home(today_record)
+        self_consumed = max(0.0, today_house - import_today)
+        today_self_suff = round(min(100.0, (self_consumed / today_house) * 100.0), 1)
+
+    month_records = [
+        r for r in records
+        if (r.date.year, r.date.month) == (today_local.year, today_local.month)
+    ]
+    month_house = sum(_house_ac_kwh(r) for r in month_records)
+    month_import = sum(grid_sourced_home(r) for r in month_records)
     month_self_consumed = max(0.0, month_house - month_import)
     month_self_suff = round(min(100.0, (month_self_consumed / month_house) * 100.0), 1) if month_house > 0 else 0.0
 
+    # A streak requires consecutive calendar days; a missing day breaks it
+    # instead of being silently treated as a grid-free day.
     current_streak = 0
     m_streak = 0
     cur_m = 0
-    
-    chrono_records = sorted(records, key=lambda x: x.date)
-    for r in chrono_records:
-        imp = (r.grid_import_t1_kwh or 0.0) + (r.grid_import_t2_kwh or 0.0)
-        if imp < 0.2:
+    prev_date = None
+    for r in sorted(records, key=lambda x: x.date):
+        if prev_date is not None and r.date != prev_date + timedelta(days=1):
+            cur_m = 0
+        if day_is_grid_free(r):
             cur_m += 1
             if cur_m > m_streak:
                 m_streak = cur_m
         else:
             cur_m = 0
+        prev_date = r.date
 
-    for r in records:
-        imp = (r.grid_import_t1_kwh or 0.0) + (r.grid_import_t2_kwh or 0.0)
-        if imp < 0.2:
-            current_streak += 1
-        else:
+    # Current streak counts consecutive grid-free days ending today.
+    cursor_date = today_local
+    while True:
+        record = records_by_date.get(cursor_date)
+        if record is None or not day_is_grid_free(record):
             break
+        current_streak += 1
+        cursor_date -= timedelta(days=1)
 
     last_7_days = []
-    for r in records[:7]:
-        imp = (r.grid_import_t1_kwh or 0.0) + (r.grid_import_t2_kwh or 0.0)
-        house = r.house_consumption_kwh or 0.0
+    for r in reversed(records[:7]):
+        imp = grid_sourced_home(r)
+        house = _house_ac_kwh(r)
         sc = max(0.0, house - imp)
         pct = round(min(100.0, (sc / house) * 100.0), 1) if house > 0 else 0.0
         last_7_days.append({
@@ -681,12 +1027,58 @@ def get_energy_sales(db = Depends(get_db)):
 def get_equipment_voltage(db = Depends(get_db)):
     return build_voltage_snapshot(db)
 
+GRID_LOSS_TOLERANCE_W = 10.0
+GRID_LOSS_MIN_HOUSE_W = 100.0
+GRID_LOSS_MIN_DURATION_S = 60.0
+GRID_LOSS_MAX_SAMPLE_GAP_S = 120.0
+
+
+def _is_sustained_grid_loss(db, latest):
+    """True when the latest sample ends a >=60 s run of near-zero grid power.
+
+    Grid exchange fluctuates around 0 W when the battery covers the whole
+    load, so an exact float comparison produces false "grid lost" alerts.
+    Require |grid_power| <= tolerance and house load above the threshold
+    continuously over at least GRID_LOSS_MIN_DURATION_S seconds.
+    """
+    if latest is None:
+        return False
+    if abs(latest.grid_power or 0.0) > GRID_LOSS_TOLERANCE_W:
+        return False
+    if (latest.house_power or 0.0) <= GRID_LOSS_MIN_HOUSE_W:
+        return False
+
+    rows = (
+        db.query(
+            TelemetryRaw.timestamp,
+            TelemetryRaw.grid_power,
+            TelemetryRaw.house_power,
+        )
+        .filter(TelemetryRaw.timestamp <= latest.timestamp)
+        .order_by(TelemetryRaw.timestamp.desc())
+        .limit(200)
+        .all()
+    )
+    start_ts = latest.timestamp
+    prev_ts = latest.timestamp
+    for ts, grid_power, house_power in rows[1:]:
+        if abs(grid_power or 0.0) > GRID_LOSS_TOLERANCE_W:
+            break
+        if (house_power or 0.0) <= GRID_LOSS_MIN_HOUSE_W:
+            break
+        if (prev_ts - ts).total_seconds() > GRID_LOSS_MAX_SAMPLE_GAP_S:
+            break
+        start_ts = ts
+        prev_ts = ts
+    return (latest.timestamp - start_ts).total_seconds() >= GRID_LOSS_MIN_DURATION_S
+
+
 @api.get("/api/v1/alerts")
 def get_system_alerts(db = Depends(get_db)):
     latest = db.query(TelemetryRaw).order_by(TelemetryRaw.timestamp.desc()).first()
     alerts = []
     if latest:
-        total_pv = latest.pv1_power + latest.pv2_power
+        total_pv = (latest.pv1_power or 0.0) + (latest.pv2_power or 0.0)
         # 1. Autoconsumption alert
         if total_pv > 3000.0 and latest.soc >= 95.0:
             alerts.append({
@@ -701,8 +1093,8 @@ def get_system_alerts(db = Depends(get_db)):
                 "message": "Bateria spadła do 20% w szczycie T1. Zredukuj obciążenie, aby unikać drogiego prądu z sieci.",
                 "type": "warning"
             })
-        # 3. Off-grid grid loss alert
-        if latest.grid_power == 0.0 and latest.house_power > 100.0:
+        # 3. Off-grid grid loss alert (tolerance + sustained duration)
+        if _is_sustained_grid_loss(db, latest):
             alerts.append({
                 "title": "Zanik sieci (Off-grid)",
                 "message": "PGE wyłączyło prąd, falownik przeszedł w tryb awaryjny (Off-grid).",

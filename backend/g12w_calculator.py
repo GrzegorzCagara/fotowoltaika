@@ -1,5 +1,9 @@
 from datetime import datetime
+from zoneinfo import ZoneInfo
 import holidays
+
+WARSAW = ZoneInfo("Europe/Warsaw")
+
 
 class G12WCalculator:
     def __init__(self):
@@ -7,7 +11,9 @@ class G12WCalculator:
 
     def get_tariff_zone(self, dt: datetime = None) -> str:
         if dt is None:
-            dt = datetime.now()
+            dt = datetime.now(WARSAW)
+        elif dt.tzinfo is not None:
+            dt = dt.astimezone(WARSAW)
 
         date_obj = dt.date()
         hour = dt.hour

@@ -29,6 +29,12 @@ interface ApiService {
         @Query("to") toDate: String
     ): SolarStringsResponse
 
+    @GET("api/v1/stats/hourly-power")
+    suspend fun getHourlyPower(@Query("date") dateStr: String): HourlyPowerResponse
+
+    @GET("api/v1/stats/monthly-production")
+    suspend fun getMonthlyProduction(@Query("year") year: Int): MonthlyProductionResponse
+
     @GET("api/v1/advisor")
     suspend fun getAdvisor(): AdvisorResponse
 

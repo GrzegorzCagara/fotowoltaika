@@ -1,6 +1,12 @@
+from battery_health import BatteryHealthTracker
+
+
 class SystemDiagnostics:
-    def __init__(self, battery_capacity_kwh=16.0):
-        self.battery_capacity_kwh = battery_capacity_kwh
+    def __init__(self, battery_capacity_kwh=16.0, health_tracker=None):
+        self.health_tracker = health_tracker or BatteryHealthTracker(
+            capacity_kwh=battery_capacity_kwh
+        )
+        self.battery_capacity_kwh = self.health_tracker.capacity_kwh
 
     def analyze_telemetry(self, telemetry_data, cumulative_discharge_kwh=0.0):
         warnings = []
@@ -22,11 +28,10 @@ class SystemDiagnostics:
         if bat_temp > 45.0:
             warnings.append(f"🌡️ Wysoka temperatura akumulatora: {bat_temp}°C! Wymagane chłodzenie.")
 
-        # 3. Battery Cycles & SOH estimation
-        # Full equivalent cycles = total discharge kWh / battery capacity
+        # 3. Battery Cycles & SOH estimation - same model as /battery/health
+        # (weighted/unweighted share the 100->eol linear curve over nominal_cycles).
         cycles = cumulative_discharge_kwh / self.battery_capacity_kwh if self.battery_capacity_kwh > 0 else 0.0
-        # Estimated SOH degradation: roughly 0.015% per cycle or standard LFP curve
-        soh = max(70.0, 100.0 - (cycles * 0.005))
+        soh = self.health_tracker.soh_for(cumulative_discharge_kwh)
 
         return {
             "warnings": warnings,

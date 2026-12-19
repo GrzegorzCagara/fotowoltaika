@@ -1,16 +1,20 @@
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from forecast import PVForecaster
 
+WARSAW = ZoneInfo("Europe/Warsaw")
+
+
 class NightChargingAdvisor:
-    def __init__(self, lat=51.2465, lon=22.5684):  # Default Lublin coordinates
+    def __init__(self, lat=51.2465, lon=22.5684, forecaster=None):  # Default Lublin coordinates
         self.lat = lat
         self.lon = lon
-        self.forecaster = PVForecaster(lat, lon)
+        self.forecaster = forecaster or PVForecaster(lat, lon)
 
     def get_tomorrow_pv_kwh(self):
         """Estimated PV yield (kWh) for tomorrow, or None when unavailable."""
         try:
-            tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+            tomorrow = (datetime.now(WARSAW) + timedelta(days=1)).strftime("%Y-%m-%d")
             fc = self.forecaster.get_forecast()
             if not fc.get("success"):
                 return None
@@ -27,12 +31,21 @@ class NightChargingAdvisor:
 
         if pv_tomorrow is None:
             # Fallback: UV index as a crude sunny/cloudy proxy.
+            tomorrow = (datetime.now(WARSAW) + timedelta(days=1)).strftime("%Y-%m-%d")
             url = (f"https://api.open-meteo.com/v1/forecast?latitude={self.lat}"
-                   f"&longitude={self.lon}&daily=uv_index_max&timezone=auto")
+                   f"&longitude={self.lon}&daily=uv_index_max&forecast_days=2&timezone=auto")
             try:
                 import requests
                 resp = requests.get(url, timeout=5).json()
-                uv = resp.get("daily", {}).get("uv_index_max", [5.0])[1]
+                daily = resp.get("daily") or {}
+                days = daily.get("time") or []
+                uv_values = daily.get("uv_index_max") or []
+                uv = None
+                if tomorrow in days:
+                    idx = days.index(tomorrow)
+                    if idx < len(uv_values):
+                        uv = uv_values[idx]
+                uv = 5.0 if uv is None else float(uv)
             except Exception:
                 uv = 5.0
             next_production = None

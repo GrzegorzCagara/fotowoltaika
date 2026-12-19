@@ -1,8 +1,34 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from math import ceil
 import time
+from zoneinfo import ZoneInfo
 
 from models import TelemetryRaw
+
+WARSAW = ZoneInfo("Europe/Warsaw")
+
+
+def _local_today():
+    return datetime.now(WARSAW).date()
+
+
+def _localize_utc(ts):
+    """Naive UTC timestamp from SQLite -> aware Warsaw datetime."""
+    return ts.replace(tzinfo=timezone.utc).astimezone(WARSAW)
+
+
+def _local_day_bounds_utc(day):
+    """Naive-UTC [start, end) bounds for a Warsaw local calendar day."""
+    start_local = datetime.combine(day, datetime.min.time()).replace(tzinfo=WARSAW)
+    end_local = datetime.combine(day + timedelta(days=1), datetime.min.time()).replace(tzinfo=WARSAW)
+    return (
+        start_local.astimezone(timezone.utc).replace(tzinfo=None),
+        end_local.astimezone(timezone.utc).replace(tzinfo=None),
+    )
+
+
+def _fmt_local_hhmm(ts):
+    return _localize_utc(ts).strftime("%H:%M")
 
 # Grid voltage thresholds (V). Above 253 V the inverter must limit export
 # to protect the user's supply fuse ("strażnik bezpiecznika").
@@ -51,7 +77,9 @@ def _estimate_losses(rows):
                     pv_avg = ((prev.pv1_power + prev.pv2_power) + (r.pv1_power + r.pv2_power)) / 2.0
                     house_avg = (prev.house_power + r.house_power) / 2.0
                     batt_avg = (prev.battery_power + r.battery_power) / 2.0
-                    potential = max(0.0, pv_avg - house_avg - batt_avg)
+                    # battery_power: + discharge, - charge; surplus sent to grid
+                    # is pv + battery discharge - house consumption.
+                    potential = max(0.0, pv_avg + batt_avg - house_avg)
                     total_kwh += derating * potential * gap / 3600000.0
         prev = r
     return round(total_kwh, 2)
@@ -87,22 +115,23 @@ def _fuse_guard(rows, latest_phase):
         "status": status,
         "active": active,
         "today_count": count,
-        "last_event_time": (last_time.strftime("%H:%M") if last_time else None),
+        "last_event_time": (_fmt_local_hhmm(last_time) if last_time else None),
     }
 
 
 def build_voltage_month_stats(db, day=None):
     """Per-day overvoltage losses for the (current) month — for the "Straty
     przez 253 V" card. Cached, since old days never change."""
-    day = day or date.today()
+    day = day or _local_today()
     key = day.strftime("%Y-%m")
     now = time.time()
     cached = _MONTH_CACHE.get(key)
     if cached and now - cached[0] < _MONTH_TTL_S:
         return cached[1]
 
-    start = datetime.combine(day.replace(day=1), datetime.min.time())
-    end = datetime.combine(day + timedelta(days=1), datetime.min.time())
+    month_start = day.replace(day=1)
+    start, _ = _local_day_bounds_utc(month_start)
+    _, end = _local_day_bounds_utc(day)
     rows = (
         db.query(TelemetryRaw)
         .filter(TelemetryRaw.timestamp >= start, TelemetryRaw.timestamp < end)
@@ -111,7 +140,7 @@ def build_voltage_month_stats(db, day=None):
     )
 
     def bucket(r):
-        return days.setdefault(r.timestamp.date(), {"kwh": 0.0, "episodes": 0, "over_sec": 0})
+        return days.setdefault(_localize_utc(r.timestamp).date(), {"kwh": 0.0, "episodes": 0, "over_sec": 0})
 
     days = {}
     prev = None
@@ -136,7 +165,7 @@ def build_voltage_month_stats(db, day=None):
     total_kwh = 0.0
     total_ep = 0
     days_with_events = 0
-    cur = start.date()
+    cur = month_start
     while cur <= day:
         b = days.get(cur, {"kwh": 0.0, "episodes": 0, "over_sec": 0})
         series.append({"date": cur.isoformat(), "kwh": round(b["kwh"], 2)})
@@ -161,6 +190,9 @@ def build_voltage_month_stats(db, day=None):
 
 def _interval_loss_kwh(prev, r):
     """Derated export loss (kWh) for a single telemetry interval."""
+    gap = (r.timestamp - prev.timestamp).total_seconds()
+    if gap <= 0 or gap > MAX_SAMPLE_GAP_S:
+        return 0.0
     v_prev = _max_v(prev)
     v_cur = _max_v(r)
     if not (v_prev and v_cur):
@@ -172,15 +204,14 @@ def _interval_loss_kwh(prev, r):
     pv_avg = ((prev.pv1_power + prev.pv2_power) + (r.pv1_power + r.pv2_power)) / 2.0
     house_avg = (prev.house_power + r.house_power) / 2.0
     batt_avg = (prev.battery_power + r.battery_power) / 2.0
-    potential = max(0.0, pv_avg - house_avg - batt_avg)
-    gap = (r.timestamp - prev.timestamp).total_seconds()
+    # battery_power: + discharge, - charge -> surplus exportable = pv + batt - house.
+    potential = max(0.0, pv_avg + batt_avg - house_avg)
     return derating * potential * gap / 3600000.0
 
 
 def build_voltage_snapshot(db, day=None):
-    day = day or date.today()
-    start = datetime.combine(day, datetime.min.time())
-    end = datetime.combine(day + timedelta(days=1), datetime.min.time())
+    day = day or _local_today()
+    start, end = _local_day_bounds_utc(day)
 
     rows = (
         db.query(TelemetryRaw)
@@ -208,13 +239,11 @@ def build_voltage_snapshot(db, day=None):
             "month": build_voltage_month_stats(db, day),
         }
 
-    for v in latest_phase:
-        if v is not None and v > VOLTAGE_CRIT_MAX:
-            status = "crit"
-            break
-        if v is not None and v >= VOLTAGE_GOOD_MAX:
-            status = "warn"
-            break
+    phase_vals = [v for v in latest_phase if v is not None]
+    if any(v > VOLTAGE_CRIT_MAX for v in phase_vals):
+        status = "crit"
+    elif any(v >= VOLTAGE_GOOD_MAX for v in phase_vals):
+        status = "warn"
     else:
         status = "ok"
 
@@ -237,17 +266,17 @@ def build_voltage_snapshot(db, day=None):
             continue
         avg = sum(vals) / len(vals)
         series.append({
-            "time": r.timestamp.strftime("%H:%M"),
+            "time": _fmt_local_hhmm(r.timestamp),
             "avg": round(avg, 1),
             "max": round(max(vals), 1),
         })
-    last_idx = (len(rows) // step) * step
+    last_idx = ((len(rows) - 1) // step) * step
     if last_idx != len(rows) - 1:
         r = rows[-1]
         vals = [v for v in _phases_of(r) if v is not None]
         if vals:
             series.append({
-                "time": r.timestamp.strftime("%H:%M"),
+                "time": _fmt_local_hhmm(r.timestamp),
                 "avg": round(sum(vals) / len(vals), 1),
                 "max": round(max(vals), 1),
             })
@@ -269,7 +298,7 @@ def build_voltage_snapshot(db, day=None):
 
     return {
         "latest": {
-            "time": (([r for r in reversed(rows) if any(v is not None for v in _phases_of(r))][0]).timestamp).strftime("%H:%M"),
+            "time": _fmt_local_hhmm(([r for r in reversed(rows) if any(v is not None for v in _phases_of(r))][0]).timestamp),
             "l1": latest_phase[0],
             "l2": latest_phase[1],
             "l3": latest_phase[2],
@@ -278,7 +307,7 @@ def build_voltage_snapshot(db, day=None):
         },
         "status": status,
         "today_max": {
-            "time": best_time.strftime("%H:%M"),
+            "time": _fmt_local_hhmm(best_time),
             "voltage": round(best, 1),
         } if best is not None else None,
         "series": series,

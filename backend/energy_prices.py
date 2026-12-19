@@ -1,3 +1,4 @@
+import logging
 import re
 import threading
 import time
@@ -9,6 +10,8 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from models import HourlyExport, HourlyPrice, TelemetryRaw
+
+logger = logging.getLogger("DeyeMonitor")
 
 TGE_URL = "https://tge.pl/energia-elektryczna-rdn"
 WARSAW = ZoneInfo("Europe/Warsaw")
@@ -71,7 +74,7 @@ def fetch_tge_day(delivery: date):
         except Exception as exc:
             last_err = exc
             time.sleep(1.0)
-    print(f"energy_prices: TGE fetch failed for {delivery}: {last_err}")
+    logger.warning("energy_prices: TGE fetch failed for %s: %s", delivery, last_err)
     return None
 
 
@@ -85,13 +88,22 @@ def _parse_tge_hourly(html: str):
         tds = [re.sub(r"<[^>]+>", " ", t).strip() for t in re.findall(r"<td[^>]*>(.*?)</td>", row, flags=re.S)]
         if len(tds) < 8:
             continue
-        price_mwh = _to_float(tds[7])  # Fixing II "Kurs jednolity [PLN/MWh]"
-        if price_mwh is None or price_mwh == 0:
+        hour = int(m.group(1)) - 1
+        if not 0 <= hour <= 24:
             continue
-        out[int(m.group(1)) - 1] = round(price_mwh / 1000.0, 4)
-    if len(out) >= 20:
-        return out
-    return None
+        price_mwh = _to_float(tds[7])  # Fixing II "Kurs jednolity [PLN/MWh]"
+        if price_mwh is None:
+            continue
+        # Zero and negative prices are valid day-ahead outcomes.
+        out[hour] = round(price_mwh / 1000.0, 4)
+    if not out:
+        return None
+    if len(out) < 24:
+        logger.warning(
+            "energy_prices: TGE parser got only %d/24 hours (keeping partial data)",
+            len(out),
+        )
+    return out
 
 
 def _demo_prices(delivery: date):
@@ -128,18 +140,28 @@ def _has_prices(db: Session, delivery: date) -> bool:
     return count >= 24
 
 
+def _local_today():
+    """Current calendar date in Warsaw, independent of server timezone."""
+    return datetime.now(WARSAW).date()
+
+
 def ensure_prices(db: Session):
-    today = date.today()
-    for delivery in (today - timedelta(days=1), today, today + timedelta(days=1)):
-        if delivery < date.today() - timedelta(days=RETRY_DAYS):
-            continue
-        if _has_prices(db, delivery):
-            continue
-        real = fetch_tge_day(delivery)
-        if real:
-            _store_prices(db, delivery, real, "TGE RDN")
-        elif delivery >= date.today():
-            _store_prices(db, delivery, _demo_prices(delivery), "demo")
+    today = _local_today()
+    first_day = today - timedelta(days=RETRY_DAYS)
+    delivery = first_day
+    last_day = today + timedelta(days=1)
+    while delivery <= last_day:
+        if not _has_prices(db, delivery):
+            real = fetch_tge_day(delivery)
+            if real:
+                _store_prices(db, delivery, real, "TGE RDN")
+            elif delivery >= today:
+                logger.warning(
+                    "energy_prices: TGE unavailable for %s; storing demo prices",
+                    delivery,
+                )
+                _store_prices(db, delivery, _demo_prices(delivery), "demo")
+        delivery += timedelta(days=1)
 
 
 def _localize(naive_utc: datetime) -> datetime:
@@ -153,33 +175,39 @@ def refresh_hourly_exports(db: Session):
     telemetry (rows deleted first to avoid double counting), so exports
     recorded later the same day are always picked up.
     """
-    today = date.today()
+    today = _local_today()
     last = db.query(func.max(HourlyExport.trade_date)).scalar()
-    cursor = (last + timedelta(days=1)) if last else today - timedelta(days=400)
-    if cursor > today:
-        cursor = today
-    start_dt = datetime.combine(cursor, datetime.min.time())
+    if last is not None:
+        # Recompute the newest stored day too: it may still be in progress.
+        cursor = min(last, today)
+    else:
+        first_ts = db.query(func.min(TelemetryRaw.timestamp)).scalar()
+        if first_ts is None:
+            return
+        cursor = _localize(first_ts).date()
+    start_local = datetime.combine(cursor, datetime.min.time()).replace(tzinfo=WARSAW)
+    start_dt = start_local.astimezone(timezone.utc).replace(tzinfo=None)
     db.query(HourlyExport).filter(HourlyExport.trade_date >= cursor).delete()
-    rows = (db.query(TelemetryRaw)
+    rows = (db.query(TelemetryRaw.timestamp, TelemetryRaw.grid_power)
             .filter(TelemetryRaw.timestamp >= start_dt)
             .order_by(TelemetryRaw.timestamp.asc())
-            .all())
+            .yield_per(1000))
     buckets = {}
-    prev = None
-    for row in rows:
-        if prev is not None and row.timestamp > prev.timestamp:
-            gap = (row.timestamp - prev.timestamp).total_seconds()
-            a, b = prev.grid_power, row.grid_power
+    prev_ts = prev_power = None
+    for ts, power in rows:
+        if prev_ts is not None and ts > prev_ts:
+            gap = (ts - prev_ts).total_seconds()
+            a, b = prev_power, power
             if 0 < gap <= 600 and a is not None and b is not None:
                 export_a = -min(a, 0.0)
                 export_b = -min(b, 0.0)
                 export_w = (export_a + export_b) / 2.0
                 kwh = export_w * gap / 3600000.0
                 if kwh > 0:
-                    local = _localize(row.timestamp)
+                    local = _localize(ts)
                     key = (local.date(), local.hour)
                     buckets[key] = buckets.get(key, 0.0) + kwh
-        prev = row
+        prev_ts, prev_power = ts, power
     for (d, h), kwh in buckets.items():
         existing = (db.query(HourlyExport)
                     .filter(HourlyExport.trade_date == d, HourlyExport.hour == h)
@@ -222,7 +250,7 @@ def build_sales_snapshot(db: Session):
 def _build_snapshot_data(db: Session):
     """Read-only view from cache — fast, no network. Safe for the hot path."""
 
-    today = date.today()
+    today = _local_today()
 
     price_rows = (db.query(HourlyPrice)
                   .order_by(HourlyPrice.trade_date.asc(), HourlyPrice.hour.asc())
@@ -314,7 +342,7 @@ def _build_snapshot_data(db: Session):
 
     return {
         "source": source,
-        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "generated_at": datetime.now(WARSAW).isoformat(timespec="seconds"),
         "prices": prices_out,
         "daily": daily,
         "today": period_from(today),

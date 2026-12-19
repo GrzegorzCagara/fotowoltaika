@@ -1,0 +1,141 @@
+BATTERY_CAPACITY_KWH = 16.0
+ETA_CH = 0.96
+ETA_DIS = 0.92
+# Nominal PV DC -> AC conversion (MPPT + inverter bridge). The inverter does
+# not expose a separate efficiency for the PV path, so this constant keeps
+# the AC-side house balance consistent with the battery AC conversion.
+ETA_PV = 0.97
+
+# grid_battery_charge_* / battery_from_grid_* come from a heuristic energy-flow
+# model (power snapshots + SOC pool), not from a dedicated meter counter.
+ENERGY_FLOW_ESTIMATE_NOTE = (
+    "grid_battery_charge_* oraz battery_from_grid_* są szacunkami "
+    "heurystycznymi (model przepływu energii), a nie pomiarem licznika."
+)
+
+
+def _num(value):
+    try:
+        return float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def battery_period_metrics(records, soc_start=None, soc_end=None,
+                           capacity_kwh=BATTERY_CAPACITY_KWH):
+    """Single source of truth for battery accounting over a period.
+
+    Flow inputs are the inverter's DC-side battery counters
+    (battery_charge_kwh / battery_discharge_kwh). SOC is stored in percent
+    and spans the full nominal capacity (verified against telemetry: a
+    100% SOC swing matches ~16 kWh of DC energy), so the stock change is
+    delta_soc_kwh = (soc_end - soc_start) / 100 * capacity_kwh.
+
+    DC losses follow the stock-flow balance:
+        losses_dc = E_charge_dc - E_discharge_dc - delta_soc_kwh
+    and the AC-to-AC efficiency rebuilds both AC sides via ETA_CH / ETA_DIS:
+        eta = (E_discharge_dc * ETA_DIS + delta_soc_kwh * ETA_DIS)
+              / (E_charge_dc / ETA_CH)
+
+    When boundary SOC is missing the SOC term is skipped and the
+    soc_corrected flag is returned as False so callers can surface it.
+    """
+    e_in_dc = 0.0
+    e_out_dc = 0.0
+    for r in records:
+        e_in_dc += _num(getattr(r, "battery_charge_kwh", 0.0))
+        e_out_dc += _num(getattr(r, "battery_discharge_kwh", 0.0))
+
+    soc_corrected = soc_start is not None and soc_end is not None
+    if soc_corrected:
+        delta_soc_kwh = (_num(soc_end) - _num(soc_start)) / 100.0 * capacity_kwh
+        losses_dc = e_in_dc - e_out_dc - delta_soc_kwh
+    else:
+        delta_soc_kwh = None
+        losses_dc = e_in_dc - e_out_dc
+
+    if e_in_dc > 0:
+        e_in_ac = e_in_dc / ETA_CH
+        e_out_ac = e_out_dc * ETA_DIS
+        if soc_corrected:
+            e_out_ac += delta_soc_kwh * ETA_DIS
+        eff = (e_out_ac / e_in_ac) * 100.0
+    else:
+        eff = 0.0
+
+    return {
+        "battery_charge_kwh": e_in_dc,
+        "battery_discharge_kwh": e_out_dc,
+        "battery_delta_soc_kwh": round(delta_soc_kwh, 2) if delta_soc_kwh is not None else None,
+        "battery_losses_kwh": round(max(0.0, losses_dc), 2),
+        # Not clamped: values outside 0-100% expose measurement/SOC gaps instead of hiding them.
+        "battery_efficiency_pct": round(eff, 1),
+        "battery_soc_corrected": soc_corrected,
+    }
+
+
+def house_consumption_ac_kwh(pv_kwh, battery_charge_kwh, battery_discharge_kwh,
+                             grid_import_kwh, grid_export_kwh):
+    """House consumption on the AC side rebuilt from measured energy counters.
+
+    Inverter register 653 (`house_power`) is derived firmware-side as
+    pv + battery + grid, mixing DC and AC flows without conversion losses.
+    Rebuild the AC-side load from the separate counters instead:
+        pv * ETA_PV + discharge * ETA_DIS - charge / ETA_CH
+        + grid_import - grid_export
+    """
+    value = (
+        _num(pv_kwh) * ETA_PV
+        + _num(battery_discharge_kwh) * ETA_DIS
+        - _num(battery_charge_kwh) / ETA_CH
+        + _num(grid_import_kwh)
+        - _num(grid_export_kwh)
+    )
+    return max(0.0, value)
+
+
+def calculate_energy_flow(power_data, soc, elapsed_seconds, grid_charge_pool_kwh):
+    elapsed_hours = max(0.0, _num(elapsed_seconds)) / 3600.0
+    result = {
+        "grid_battery_charge_ac_kwh": 0.0,
+        "grid_battery_charge_dc_kwh": 0.0,
+        "battery_from_grid_ac_kwh": 0.0,
+        "grid_charge_pool_kwh": max(0.0, _num(grid_charge_pool_kwh)),
+    }
+    if elapsed_hours <= 0:
+        return result
+
+    pv_w = max(0.0, _num(power_data.get("pv1_power")) + _num(power_data.get("pv2_power")))
+    house_w = max(0.0, _num(power_data.get("house_power")))
+    grid_w = max(0.0, _num(power_data.get("grid_power")))
+    bat_w = _num(power_data.get("battery_power"))
+
+    charge_w_dc = max(0.0, -bat_w)
+    discharge_w_dc = max(0.0, bat_w)
+    charge_dc = charge_w_dc * elapsed_hours
+    discharge_dc = discharge_w_dc * elapsed_hours
+    stored_dc = max(0.0, _num(soc) / 100.0 * BATTERY_CAPACITY_KWH)
+
+    pool = min(result["grid_charge_pool_kwh"], stored_dc)
+
+    if charge_dc > 0:
+        charge_ac_w = charge_w_dc / ETA_CH
+        house_from_grid_w = max(0.0, house_w - pv_w)
+        pv_surplus_w = max(0.0, pv_w - house_w)
+        grid_available_w = max(0.0, grid_w - house_from_grid_w)
+        grid_needed_w = max(0.0, charge_ac_w - pv_surplus_w)
+        grid_charge_ac = min(grid_available_w, grid_needed_w) * elapsed_hours
+        grid_charge_dc = grid_charge_ac * ETA_CH
+        result["grid_battery_charge_ac_kwh"] = grid_charge_ac
+        result["grid_battery_charge_dc_kwh"] = grid_charge_dc
+        pool += grid_charge_dc
+
+    if discharge_dc > 0 and stored_dc > 0:
+        grid_share = min(1.0, pool / stored_dc)
+        battery_from_grid_dc = discharge_dc * grid_share
+        result["battery_from_grid_ac_kwh"] = battery_from_grid_dc * ETA_DIS
+        pool = max(0.0, pool - battery_from_grid_dc)
+
+    modeled_stored_dc = max(0.0, stored_dc + charge_dc - discharge_dc)
+    result["grid_charge_pool_kwh"] = min(pool, modeled_stored_dc)
+    return result

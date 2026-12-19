@@ -63,10 +63,6 @@ import kotlin.math.roundToInt
 
 private const val EXPORT_TRESHOLD = 0.55
 
-const val TARIFF_G11 = 1.23
-const val TARIFF_G12W_T1 = 1.45
-const val TARIFF_G12W_T2 = 0.84
-
 val priceColor = { p: Double ->
     when {
         p <= -0.001 -> EnergyColors.Crit
@@ -457,7 +453,7 @@ private fun PlanCard(forecast: ForecastResponse?, socPct: Double?) {
             full -> add(PlanRow("23:00", EnergyColors.Good, "Bateria pełna",
                 "Ładowanie z sieci zbędne (SOC ${socPct?.roundToInt() ?: "—"}%).", "SOC wysokie", 23))
             else -> add(PlanRow("23:00", EnergyColors.Batt, "Doładuj baterię",
-                "Nocna T2 — tania energia z sieci; cel zbliżony do pełna.", "T2 · 0,84 zł", 23))
+                "Nocna T2 — tania energia z sieci; cel zbliżony do pełna.", "T2 · 0,68 zł", 23))
         }
         add(PlanRow("06:00", EnergyColors.Accent, "Odbiór z giełdy",
             "Włącz prądożerne urządzenia przy tanim prądzie.", if (sunny) "PV wstaje" else "blisko 0 zł", 6))
@@ -468,7 +464,7 @@ private fun PlanCard(forecast: ForecastResponse?, socPct: Double?) {
         add(PlanRow("16:00", EnergyColors.Accent, "Rozładunek zasili dom",
             "Bateria przejmuje wieczorne zapotrzebowanie.", "cel do 22:00", 16))
         add(PlanRow("21:00", EnergyColors.Warn, "Wyłącz prądożerne",
-            "Ogranicz zużycie, dopóki nie wróci tania strefa.", "T1 · 1,45 zł", 21))
+            "Ogranicz zużycie, dopóki nie wróci tania strefa.", "T1 · 1,29 zł", 21))
     }
 
     FwCard(

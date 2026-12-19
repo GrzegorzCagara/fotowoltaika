@@ -34,6 +34,10 @@ class DailyEnergyStats(Base):
     grid_export_kwh = Column(Float, default=0.0)
     grid_import_t1_kwh = Column(Float, default=0.0)
     grid_import_t2_kwh = Column(Float, default=0.0)
+    grid_battery_charge_t1_kwh = Column(Float, default=0.0)
+    grid_battery_charge_t2_kwh = Column(Float, default=0.0)
+    battery_from_grid_kwh = Column(Float, default=0.0)
+    grid_charge_pool_kwh = Column(Float, default=0.0)
     house_consumption_kwh = Column(Float, default=0.0)
 
 
@@ -70,3 +74,11 @@ class DailyBatteryHealth(Base):
     temp_max = Column(Float, default=25.0)              # °C
     temp_samples = Column(Integer, default=0)
     temp_sum = Column(Float, default=0.0)               # for average temp
+
+
+class BackfillState(Base):
+    """Persistent one-time backfill markers (avoids full scans every startup)."""
+    __tablename__ = "backfill_state"
+
+    name = Column(String(64), primary_key=True)
+    completed_at = Column(DateTime, default=datetime.utcnow)

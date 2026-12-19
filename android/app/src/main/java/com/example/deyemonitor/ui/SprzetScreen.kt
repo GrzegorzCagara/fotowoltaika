@@ -50,11 +50,13 @@ import com.example.deyemonitor.data.BatteryHealthResponse
 import com.example.deyemonitor.data.DiagnosticsResponse
 import com.example.deyemonitor.data.LiveStatus
 import com.example.deyemonitor.data.SolarStringsResponse
+import com.example.deyemonitor.data.SummaryStats
 import com.example.deyemonitor.data.VoltageLossDay
 import com.example.deyemonitor.data.VoltagePoint
 import com.example.deyemonitor.data.VoltageResponse
 import com.example.deyemonitor.ui.theme.EnergyColors
 import com.example.deyemonitor.ui.theme.Solar
+import java.time.LocalDate
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -71,6 +73,7 @@ fun SprzetScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}) {
     val health by viewModel.batteryHealth.collectAsState()
     val strings by viewModel.solarStrings.collectAsState()
     val voltage by viewModel.voltage.collectAsState()
+    val summary by viewModel.summaryStats.collectAsState()
     val alerts by viewModel.alerts.collectAsState()
 
     Column(
@@ -96,6 +99,7 @@ fun SprzetScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}) {
 
         VoltageCard(voltage)
         FuseAndLossesCards(voltage)
+        InverterCard(summary)
         BatteryCard(live, diag, range, health)
         StringsCard(live, strings)
         DiagnostykaCard(diag)
@@ -457,6 +461,58 @@ private fun StatusChip(label: String, online: Boolean, icon: ImageVector, modifi
         Text(label, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = Solar.InkSoft)
     }
 }
+
+@Composable
+private fun InverterCard(s: SummaryStats?) {
+    val hasData = (s?.inverterMetricsAvailable == true) && (s.inverterInputKwh > 0.001)
+    val eff = if (hasData) s!!.inverterEfficiencyPct.coerceIn(0.0, 100.0) else 0.0
+    val input = if (hasData) s!!.inverterInputKwh else 0.0
+    val losses = if (hasData) s!!.inverterLossesKwh else 0.0
+    val period = if (s != null) "${shortDate(s.from)}\u2013${shortDate(s.to)}" else "\u2014"
+
+    FwCard(
+        title = "Falownik",
+        aside = {
+            FwPill(
+                if (hasData) "Sprawny" else "Brak danych",
+                if (hasData) EnergyColors.Good else Solar.Faint,
+                (if (hasData) EnergyColors.Good else Solar.Faint).copy(alpha = 0.12f)
+            )
+        }
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            FwGauge(
+                value = (eff / 100.0).toFloat(),
+                size = 96.dp,
+                strokeWidth = 10.dp,
+                colors = listOf(EnergyColors.Accent),
+                center = {
+                    Text(if (hasData) "${eff.roundToInt()}%" else "—", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Solar.Ink)
+                }
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MiniRow("Straty", if (hasData) "${f1(losses)} kWh" else "—", EnergyColors.Warn)
+                MiniRow("Przetworzono", if (hasData) "${f1(input)} kWh" else "—", EnergyColors.Accent)
+                MiniRow("Okres", period, Solar.InkSoft)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (hasData)
+                "Bilans zacisków falownika (MPPT, ładowarka, DC/AC, pobór jałowy). Straty wewnętrzne baterii liczone osobno."
+            else
+                "Bilans falownika niedostępny: rejestr 653 (zużycie domu) jest wyliczany z PV + baterii + sieci, więc nie mierzy strat konwersji. Straty magazynu liczone osobno.",
+            fontSize = 12.sp,
+            color = Solar.Faint,
+            lineHeight = 16.sp
+        )
+    }
+}
+
+private fun shortDate(iso: String): String = runCatching {
+    val d = LocalDate.parse(iso)
+    "${d.dayOfMonth}.${d.monthValue}"
+}.getOrDefault(iso)
 
 @Composable
 private fun BatteryCard(

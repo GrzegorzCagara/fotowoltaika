@@ -1,11 +1,22 @@
 from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 from models import TelemetryRaw
+from energy_flow import ETA_CH
+
+# Inverter/BMS charge limit. Telemetry shows a sustained plateau around
+# 6.1-6.2 kW (not just PV availability), so cap the PV charging estimate at
+# the nominal ~6 kW charge limit instead of assuming unlimited power.
+MAX_CHARGE_POWER_W = 6000.0
+
 
 class BatteryRangeCalculator:
-    def __init__(self, battery_capacity_kwh: float = 16.0, reserve_soc: float = 20.0):
+    def __init__(self, battery_capacity_kwh: float = 16.0, reserve_soc: float = 20.0,
+                 max_charge_power_w: float = MAX_CHARGE_POWER_W,
+                 charge_efficiency: float = ETA_CH):
         self.battery_capacity_kwh = battery_capacity_kwh
         self.reserve_soc = reserve_soc  # Minimum SOC reserve % (20%, battery doesn't discharge below 20%)
+        self.max_charge_power_w = max_charge_power_w
+        self.charge_efficiency = charge_efficiency
 
     def calculate_range(self, db: Session) -> dict:
         latest = db.query(TelemetryRaw).order_by(TelemetryRaw.timestamp.desc()).first()
@@ -50,18 +61,26 @@ class BatteryRangeCalculator:
         usable_soc_kwh = max(0.0, current_soc_kwh - reserve_kwh)
         usable_total_kwh = self.battery_capacity_kwh * (1.0 - self.reserve_soc / 100.0)
 
-        # Solar charging estimation
+        # Solar charging estimation: surplus PV is stored with the charger
+        # efficiency and cannot exceed the inverter/BMS charge power limit.
         net_solar_power = max(0.0, avg_pv - avg_load)
+        solar_charge_power_w = min(
+            net_solar_power * self.charge_efficiency,
+            self.max_charge_power_w,
+        )
         missing_kwh = max(0.0, self.battery_capacity_kwh - current_soc_kwh)
-        if net_solar_power > 100.0 and missing_kwh > 0.0:
-            solar_hours_to_full = round(missing_kwh / (net_solar_power / 1000.0), 1)
+        if solar_charge_power_w > 100.0 and missing_kwh > 0.0:
+            solar_hours_to_full = round(missing_kwh / (solar_charge_power_w / 1000.0), 1)
         else:
             solar_hours_to_full = 0.0
 
         # Determine status and estimate time to 20% reserve (discharging) or 100% (charging)
         if battery_power > 50.0:  # Discharging
             status = "Discharging"
-            load_rate = max(100.0, avg_load)
+            # Time to reserve depends on the actual battery discharge rate, not
+            # on house load (PV may be covering part of the load at the same time).
+            discharge_rate = avg_batt if avg_batt > 0 else battery_power
+            load_rate = max(100.0, discharge_rate)
             hours_left = usable_soc_kwh / (load_rate / 1000.0)
             if hours_left > 48.0:
                 range_str = "> 48 godz. do rezerwy (20%)"
@@ -85,7 +104,7 @@ class BatteryRangeCalculator:
         else:
             status = "Standby"
             hours_left = 0.0
-            if net_solar_power > 100.0 and missing_kwh > 0.0:
+            if solar_charge_power_w > 100.0 and missing_kwh > 0.0:
                 range_str = f"Słońce naładuje w ~{solar_hours_to_full} godz."
             else:
                 range_str = "Czuwanie (Brak przepływu)"
@@ -105,5 +124,5 @@ class BatteryRangeCalculator:
             "average_load_1h_w": round(avg_load, 1),
             "reserve_soc": self.reserve_soc,
             "solar_hours_to_full": solar_hours_to_full,
-            "solar_charging_rate_w": round(net_solar_power, 1)
+            "solar_charging_rate_w": round(solar_charge_power_w, 1)
         }

@@ -12,6 +12,7 @@ import com.example.deyemonitor.data.DiagnosticsResponse
 import com.example.deyemonitor.data.EnergySalesResponse
 import com.example.deyemonitor.data.ForecastResponse
 import com.example.deyemonitor.data.LiveStatus
+import com.example.deyemonitor.data.MonthlyProductionResponse
 import com.example.deyemonitor.data.SelfSufficiencyResponse
 import com.example.deyemonitor.data.SolarStringsResponse
 import com.example.deyemonitor.data.SummaryStats
@@ -65,6 +66,12 @@ class MainViewModel : ViewModel() {
     private val _voltage = MutableStateFlow<VoltageResponse?>(null)
     val voltage: StateFlow<VoltageResponse?> = _voltage.asStateFlow()
 
+    private val _monthlyProduction = MutableStateFlow<MonthlyProductionResponse?>(null)
+    val monthlyProduction: StateFlow<MonthlyProductionResponse?> = _monthlyProduction.asStateFlow()
+
+    private val _hourlyPower = MutableStateFlow<com.example.deyemonitor.data.HourlyPowerResponse?>(null)
+    val hourlyPower: StateFlow<com.example.deyemonitor.data.HourlyPowerResponse?> = _hourlyPower.asStateFlow()
+
     private val _salesLoading = MutableStateFlow(true)
     val salesLoading: StateFlow<Boolean> = _salesLoading.asStateFlow()
 
@@ -75,6 +82,7 @@ class MainViewModel : ViewModel() {
     private var summaryTo = ""
     private var solarFrom = ""
     private var solarTo = ""
+    private var monthlyYear = 0
 
     init {
         startLivePolling()
@@ -84,6 +92,7 @@ class MainViewModel : ViewModel() {
         val startOfMonth = today.withDayOfMonth(1).toString()
         loadSummaryStats(startOfMonth, today.toString())
         loadSolarStrings(startOfMonth, today.toString())
+        loadMonthlyProduction(today.year)
         loadAdvisor()
         loadDiagnostics()
         loadForecast()
@@ -108,6 +117,7 @@ class MainViewModel : ViewModel() {
                 loadForecast()
                 loadSelfSufficiency()
                 if (solarFrom.isNotEmpty()) loadSolarStrings(solarFrom, solarTo)
+                if (monthlyYear != 0) loadMonthlyProduction(monthlyYear)
                 loadBatteryHealth()
                 loadVoltage()
             }
@@ -242,6 +252,27 @@ class MainViewModel : ViewModel() {
                 _salesError.value = e.message ?: "Błąd połączenia z serwerem"
             } finally {
                 _salesLoading.value = false
+            }
+        }
+    }
+
+    fun loadMonthlyProduction(year: Int) {
+        monthlyYear = year
+        viewModelScope.launch {
+            try {
+                _monthlyProduction.value = apiService.getMonthlyProduction(year)
+            } catch (e: Exception) {
+                // Handle error
+            }
+        }
+    }
+
+    fun loadHourlyPower(dateStr: String) {
+        viewModelScope.launch {
+            try {
+                _hourlyPower.value = apiService.getHourlyPower(dateStr)
+            } catch (e: Exception) {
+                // Handle error
             }
         }
     }

@@ -5,8 +5,13 @@ available and falls back to the built-in Helvetica otherwise.
 """
 
 import io
+import logging
 import os
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+WARSAW = ZoneInfo("Europe/Warsaw")
+logger = logging.getLogger("DeyeMonitor")
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
@@ -26,14 +31,26 @@ INK = colors.HexColor("#0B1220")
 MUTED = colors.HexColor("#64748B")
 WHITE = colors.white
 
-_FONT_CANDIDATES = [
-    ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-    ("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
-    ("/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
-     "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf"),
-]
+def _font_candidates():
+    windir = os.environ.get("WINDIR", r"C:\Windows")
+    win_fonts = os.path.join(windir, "Fonts")
+    return [
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+        ("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+        ("/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+         "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf"),
+        (os.path.join(win_fonts, "DejaVuSans.ttf"),
+         os.path.join(win_fonts, "DejaVuSans-Bold.ttf")),
+        (os.path.join(win_fonts, "segoeui.ttf"),
+         os.path.join(win_fonts, "segoeuib.ttf")),
+        (os.path.join(win_fonts, "arial.ttf"),
+         os.path.join(win_fonts, "arialbd.ttf")),
+        (os.path.join(win_fonts, "calibri.ttf"),
+         os.path.join(win_fonts, "calibrib.ttf")),
+    ]
+
 
 _REGULAR = "Helvetica"
 _BOLD = "Helvetica-Bold"
@@ -41,7 +58,7 @@ _BOLD = "Helvetica-Bold"
 
 def _register_fonts():
     global _REGULAR, _BOLD
-    for regular, bold in _FONT_CANDIDATES:
+    for regular, bold in _font_candidates():
         if os.path.exists(regular) and os.path.exists(bold):
             pdfmetrics.registerFont(TTFont("Rpt", regular))
             pdfmetrics.registerFont(TTFont("Rpt-Bold", bold))
@@ -49,6 +66,10 @@ def _register_fonts():
             addMapping("Rpt", 1, 0, "Rpt-Bold")
             _REGULAR, _BOLD = "Rpt", "Rpt-Bold"
             return
+    logger.warning(
+        "Report PDF: no Unicode TTF font found; falling back to Helvetica "
+        "(Polish diacritics will be missing)"
+    )
 
 
 def _mk_style(name, font, size, leading, color, align=None):
@@ -125,18 +146,30 @@ def _kv_table(pairs):
     return t
 
 
-def _pick_sales_bucket(sales, d_from):
-    """Match an energy-sales snapshot bucket to the report range, or None."""
+def _pick_sales_bucket(sales, d_from, d_to=None):
+    """Match an energy-sales snapshot bucket to the report range, or None.
+
+    Accepts date objects (or ISO strings) and compares like for like. When
+    d_to is supplied, only ranges ending at the local today can match a
+    snapshot bucket (snapshots always end at today); arbitrary historical
+    ranges must not show today's/month's figures.
+    """
     if not sales:
         return None
-    today = date.today()
-    if d_from == today.isoformat():
+    if isinstance(d_from, str):
+        d_from = date.fromisoformat(d_from)
+    if isinstance(d_to, str):
+        d_to = date.fromisoformat(d_to)
+    today = datetime.now(WARSAW).date()
+    if d_to is not None and d_to != today:
+        return None
+    if d_from == today:
         return sales.get("today")
-    if d_from == today.replace(day=1).isoformat():
+    if d_from == today.replace(day=1):
         return sales.get("month")
-    if d_from == today.replace(month=1, day=1).isoformat():
+    if d_from == today.replace(month=1, day=1):
         return sales.get("year")
-    if d_from == date.min.isoformat():
+    if d_from == date.min:
         return sales.get("total")
     return None
 
@@ -146,7 +179,7 @@ def build_report_pdf(summary: dict, sales: dict | None = None, period_label: str
     st = _styles()
 
     period_label = period_label or f"{summary['from']}  do  {summary['to']}"
-    generated = datetime.now().strftime("%d.%m.%Y %H:%M")
+    generated = datetime.now(WARSAW).strftime("%d.%m.%Y %H:%M")
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
@@ -167,17 +200,25 @@ def build_report_pdf(summary: dict, sales: dict | None = None, period_label: str
         ("Produkcja PV", f"{pv:.1f} kWh"),
         ("Zużycie domu", f"{house:.1f} kWh"),
         ("Eksport", f"{grid_exp:.1f} kWh"),
-        ("Import sieci", f"{grid_imp:.1f} kWh"),
+        ("Import (dom + magazyn)", f"{grid_imp:.1f} kWh"),
     ]))
 
     story.append(Spacer(1, 7 * mm))
     story.append(Paragraph("Magazyn energii", st["secg"]))
     story.append(Spacer(1, 2.5 * mm))
+    eff_from = summary.get("battery_efficiency_from")
+    eff_to = summary.get("battery_efficiency_to")
+    eff_value = f"{summary['battery_efficiency_pct']:.1f} %"
+    if eff_from and eff_to and (eff_from, eff_to) != (summary["from"], summary["to"]):
+        eff_value += f" (okres min. 7 dni: {eff_from} – {eff_to})"
     story.append(_kv_table([
         ("Ładowanie (DC)", f"{summary['battery_charge_kwh']:.1f} kWh"),
         ("Rozładowanie (DC)", f"{summary['battery_discharge_kwh']:.1f} kWh"),
-        ("Sprawność AC–AC", f"{summary['battery_efficiency_pct']:.1f} %"),
+        ("Sprawność AC–AC", eff_value),
         ("Straty magazynu", f"{summary['battery_losses_kwh']:.1f} kWh"),
+        ("Z sieci do magazynu", f"{summary.get('grid_battery_charge_kwh', 0.0):.1f} kWh"),
+        ("Z magazynu do domu", f"{summary.get('battery_from_grid_kwh', 0.0):.1f} kWh"),
+        ("Straty sieć→magazyn→dom", f"{summary.get('grid_battery_losses_kwh', 0.0):.1f} kWh"),
     ]))
 
     story.append(Spacer(1, 6 * mm))
@@ -191,7 +232,11 @@ def build_report_pdf(summary: dict, sales: dict | None = None, period_label: str
         ("Oszczędności w okresie", f"{summary['period_savings_pln']:.2f} zł"),
     ]))
 
-    bucket = _pick_sales_bucket(sales, date.fromisoformat(summary["from"]))
+    bucket = _pick_sales_bucket(
+        sales,
+        date.fromisoformat(summary["from"]),
+        date.fromisoformat(summary["to"]),
+    )
     if bucket is not None:
         story.append(Spacer(1, 6 * mm))
         story.append(Paragraph("Depozyt prosumencki (RCE)", st["sec"]))
@@ -203,8 +248,15 @@ def build_report_pdf(summary: dict, sales: dict | None = None, period_label: str
 
     story.append(Spacer(1, 6 * mm))
     story.append(Paragraph(
-        "Straty magazynu uwzględniają konwersję AC–DC przy ładowaniu i DC–AC przy "
-        "rozładowaniu (sprawność liczona na podstawie liczników falownika).",
+        "Straty magazynu to bilans DC z uwzględnieniem zmiany SOC (naładowanie − "
+        "rozładowanie − ΔSOC × 16 kWh); sprawność AC–AC odtwarza obie strony AC "
+        "przez sprawność ładowarki 96% i falownika 92%. "
+        "Zużycie domu liczone jest po stronie AC z liczników energii "
+        "(PV × 97%, bateria przez sprawność ładowania/rozładowania, import − eksport), "
+        "bo rejestr 653 jest wielkością pochodną i nie pozwala rozdzielić strat falownika. "
+        "Import z sieci do magazynu jest rozdzielany na podstawie chwilowego "
+        "poboru domu i mocy ładowania; strata sieć→magazyn→dom liczy konwersję "
+        "AC/DC i DC/AC.",
         _styles()["foot"],
     ))
     story.append(Spacer(1, 1.5 * mm))

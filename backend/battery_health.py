@@ -10,9 +10,19 @@ A hard-condition register is kept per day as well (minutes at cell temps
 <12 °C / >40 °C, charging while <10 °C, |power| > 0.8C).
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from models import DailyBatteryHealth, TelemetryRaw
+
+WARSAW = ZoneInfo("Europe/Warsaw")
+
+
+def _local_day(dt):
+    """Calendar day in Warsaw; naive values are treated as UTC (DB timestamps)."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(WARSAW).date()
 
 
 class BatteryHealthTracker:
@@ -77,9 +87,9 @@ def _get_or_create_day(session, day):
     return h
 
 
-def track_sample(session, tracker, dt, power_w, temp_c, elapsed_seconds):
+def track_sample(session, tracker, dt, power_w, temp_c, elapsed_seconds, commit=True):
     """Accumulate one collector sample into the daily health register."""
-    h = _get_or_create_day(session, dt.date())
+    h = _get_or_create_day(session, _local_day(dt))
     seconds = max(0.0, elapsed_seconds)
     minutes = seconds / 60.0
     kw = power_w / 1000.0
@@ -108,7 +118,8 @@ def track_sample(session, tracker, dt, power_w, temp_c, elapsed_seconds):
     if abs(kw) > tracker.high_crate_kw:
         h.minutes_high_crate += minutes
 
-    session.commit()
+    if commit:
+        session.commit()
 
 
 class _DayAccum:
@@ -170,7 +181,7 @@ def backfill_battery_health(session, tracker, log=print):
     count = 0
     for row in rows:
         ts, power, temp = row.timestamp, row.battery_power, row.battery_temp
-        day = ts.date()
+        day = _local_day(ts)
         if bucket is None or day != prev_day:
             prev_day = day
             bucket = acc.setdefault(day, _DayAccum())

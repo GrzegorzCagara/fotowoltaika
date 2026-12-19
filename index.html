@@ -391,12 +391,12 @@ const historia=`
 <section class="card">
   <div class="card-h"><h3>Rachunek za import: G12 vs G11</h3></div>
   <div class="xs muted">Oszczędzasz na taryfie G12</div>
-  <div class="row" style="align-items:baseline;gap:10px;margin-top:6px"><div class="hero">15,20<span class="u">zł</span></div><span class="chip good">−16%</span></div>
+  <div class="row" style="align-items:baseline;gap:10px;margin-top:6px"><div class="hero">15,77<span class="u">zł</span></div><span class="chip good">−15%</span></div>
   <div id="tariffBars" style="margin-top:12px"></div>
   <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--hair)">
     <div class="xs muted" style="margin-bottom:8px">Import 95 kWh wg strefy (G12)</div>
     <div id="t12Bar"></div>
-    <div class="legend"><span><i class="sw" style="background:${C.t1}"></i>T1 dzień · 38 kWh · 42,56 zł</span><span><i class="sw" style="background:${C.t2}"></i>T2 noc + 13–15 · 57 kWh · 35,34 zł</span></div>
+    <div class="legend"><span><i class="sw" style="background:${C.t1}"></i>T1 dzień · 38 kWh · 49,02 zł</span><span><i class="sw" style="background:${C.t2}"></i>T2 noc + 13–15 · 57 kWh · 38,76 zł</span></div>
   </div>
 </section>
 
@@ -750,9 +750,9 @@ gauge(document.getElementById('g1'),81,'Samowystarcz.','dom bez sieci');
 gauge(document.getElementById('g2'),58,'Autokonsumpcja','PV zużyte w domu');
 gauge(document.getElementById('g3'),91,'Sprawność','magazynu');
 hbars(document.getElementById('tariffBars'),[
-  {name:'G12 (Ty)',v:77.9,c:C.accent,label:'77,90 zł',tip:'T1 42,56 zł + T2 35,34 zł'},
-  {name:'G11',v:93.1,c:C.neutral,label:'93,10 zł',tip:'95 kWh × 0,98 zł'}],93.1);
-stackBar(document.getElementById('t12Bar'),[{v:38,c:C.t1,tip:'T1 · 38 kWh · 1,12 zł/kWh'},{v:57,c:C.t2,tip:'T2 · 57 kWh · 0,62 zł/kWh'}],16);
+  {name:'G12 (Ty)',v:87.78,c:C.accent,label:'87,78 zł',tip:'T1 49,02 zł + T2 38,76 zł'},
+  {name:'G11',v:103.55,c:C.neutral,label:'103,55 zł',tip:'95 kWh × 1,09 zł'}],103.55);
+stackBar(document.getElementById('t12Bar'),[{v:38,c:C.t1,tip:'T1 · 38 kWh · 1,29 zł/kWh'},{v:57,c:C.t2,tip:'T2 · 57 kWh · 0,68 zł/kWh'}],16);
 meterRows(document.getElementById('volt'),[{name:'L1',v:246.1},{name:'L2',v:249.3,extra:'moc ograniczana'},{name:'L3',v:244.8}],230,256,[{v:248,c:C.warn},{v:253,c:C.crit}],
   v=>v>=253?C.crit:v>=248?C.warn:C.grid,'V',1);
 voltLine();

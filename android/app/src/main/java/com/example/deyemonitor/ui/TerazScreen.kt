@@ -173,7 +173,8 @@ private fun gridSub(live: LiveStatus?, daily: DailyStats?): String {
         else -> "Netto 0"
     }
     if (daily == null) return dir
-    return "$dir · Dziś↑ ${f1(daily.gridExportKwh)} · ↓ ${f1(daily.gridImportT1Kwh + daily.gridImportT2Kwh)} kWh"
+    val totalImport = daily.gridImportT1Kwh + daily.gridImportT2Kwh
+    return "$dir · Dziś↑ ${f1(daily.gridExportKwh)} · ↓ ${f1(totalImport)} kWh (mag. ${f1(daily.gridBatteryChargeKwh)})"
 }
 
 /* ==================== Doradca ==================== */
@@ -305,7 +306,7 @@ private fun PowerFlow(pv: Double, batt: Double, load: Double, grid: Double) {
         label = "chevron"
     )
 
-val boxBounds = remember { mutableStateOf(Rect.Zero) }
+    val boxBounds = remember { mutableStateOf(Rect.Zero) }
     val pvC = remember { mutableStateOf(Offset.Zero) }
     val battC = remember { mutableStateOf(Offset.Zero) }
     val gridC = remember { mutableStateOf(Offset.Zero) }
@@ -424,6 +425,8 @@ val boxBounds = remember { mutableStateOf(Rect.Zero) }
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                // Live "efficiency" from the derived load register was tautological
+                // (~100%); keep the hub branded instead of showing a fake metric.
                 Text("Deye", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Solar.Ink)
                 Text("Hybrid", fontSize = 9.sp, color = Solar.Faint)
             }
@@ -524,11 +527,12 @@ private fun FlowNodeSide(
 
 @Composable
 private fun TodayCard(daily: DailyStats?, sales: EnergySalesResponse?, forecast: ForecastResponse?) {
-    val battery = daily?.batteryDischargeKwh ?: 0.0
-    val gridImport = (daily?.gridImportT1Kwh ?: 0.0) + (daily?.gridImportT2Kwh ?: 0.0)
+    val battery = daily?.batteryAcKwh ?: 0.0
+    val gridImport = daily?.houseGridImportKwh ?: 0.0
+    val batteryFromGrid = daily?.batteryFromGridKwh ?: 0.0
     val house = daily?.houseConsumptionKwh ?: 0.0
     val sun = max(0.0, house - battery - gridImport)
-    val selfSuff = if (house > 0) ((house - gridImport) / house * 100.0).coerceIn(0.0, 100.0).roundToInt() else 0
+    val selfSuff = if (house > 0) ((house - gridImport - batteryFromGrid) / house * 100.0).coerceIn(0.0, 100.0).roundToInt() else 0
     val forecastToday = f1(todayForecastKwh(forecast))
 
     FwCard(title = "Dziś", aside = { Text("od 00:00", fontSize = 12.sp, color = Solar.Faint) }) {
@@ -550,6 +554,9 @@ private fun TodayCard(daily: DailyStats?, sales: EnergySalesResponse?, forecast:
             }
         }
         FwDivider()
+        FwStatRow("Z sieci do magazynu", "${f1(daily?.gridBatteryChargeKwh ?: 0.0)} kWh", valueColor = EnergyColors.T2)
+        FwStatRow("Z magazynu do domu", "${f1(batteryFromGrid)} kWh", valueColor = EnergyColors.West)
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             MiniStat("Produkcja (z prognozy $forecastToday kWh)", "${f1(daily?.pvKwh ?: 0.0)} kWh", Modifier.weight(1f))
             MiniStat("Eksport", "${f1(daily?.gridExportKwh ?: 0.0)} kWh", Modifier.weight(1f))
