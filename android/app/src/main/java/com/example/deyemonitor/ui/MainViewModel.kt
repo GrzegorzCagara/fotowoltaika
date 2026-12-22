@@ -7,6 +7,7 @@ import com.example.deyemonitor.data.AdvisorResponse
 import com.example.deyemonitor.data.AlertItem
 import com.example.deyemonitor.data.BatteryRangeResponse
 import com.example.deyemonitor.data.BatteryHealthResponse
+import com.example.deyemonitor.data.ChargePlanResponse
 import com.example.deyemonitor.data.DailyStats
 import com.example.deyemonitor.data.DiagnosticsResponse
 import com.example.deyemonitor.data.EnergySalesResponse
@@ -39,6 +40,9 @@ class MainViewModel : ViewModel() {
 
     private val _advisor = MutableStateFlow<AdvisorResponse?>(null)
     val advisor: StateFlow<AdvisorResponse?> = _advisor.asStateFlow()
+
+    private val _chargePlan = MutableStateFlow<ChargePlanResponse?>(null)
+    val chargePlan: StateFlow<ChargePlanResponse?> = _chargePlan.asStateFlow()
 
     private val _diagnostics = MutableStateFlow<DiagnosticsResponse?>(null)
     val diagnostics: StateFlow<DiagnosticsResponse?> = _diagnostics.asStateFlow()
@@ -98,6 +102,7 @@ class MainViewModel : ViewModel() {
         loadSolarStrings(startOfMonth, today.toString())
         loadMonthlyProduction(today.year)
         loadAdvisor()
+        loadChargePlan()
         loadDiagnostics()
         loadForecast()
         loadSelfSufficiency()
@@ -117,6 +122,7 @@ class MainViewModel : ViewModel() {
                 loadDailyStats(today)
                 if (summaryFrom.isNotEmpty()) loadSummaryStats(summaryFrom, summaryTo)
                 loadAdvisor()
+                loadChargePlan()
                 loadDiagnostics()
                 loadForecast()
                 loadSelfSufficiency()
@@ -181,6 +187,16 @@ class MainViewModel : ViewModel() {
         viewModelScope.launch {
             try {
                 _advisor.value = apiService.getAdvisor()
+            } catch (e: Exception) {
+                // Handle error
+            }
+        }
+    }
+
+    fun loadChargePlan() {
+        viewModelScope.launch {
+            try {
+                _chargePlan.value = apiService.getChargePlan()
             } catch (e: Exception) {
                 // Handle error
             }

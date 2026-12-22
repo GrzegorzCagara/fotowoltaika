@@ -39,6 +39,9 @@ interface ApiService {
     @GET("api/v1/advisor")
     suspend fun getAdvisor(): AdvisorResponse
 
+    @GET("api/v1/charge-plan")
+    suspend fun getChargePlan(): ChargePlanResponse
+
     @GET("api/v1/diagnostics")
     suspend fun getDiagnostics(): DiagnosticsResponse
 
