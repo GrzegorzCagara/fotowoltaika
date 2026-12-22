@@ -18,6 +18,7 @@ class TelemetryRaw(Base):
     battery_temp = Column(Float, nullable=True)  # °C
     inverter_temp = Column(Float, nullable=True) # °C
     tariff_zone = Column(String(10), default="T2") # T1 or T2
+    inverter_power = Column(Float, nullable=True)  # W (+ to AC side, - from AC side)
     l1_voltage = Column(Float, nullable=True)   # V (grid phase L1)
     l2_voltage = Column(Float, nullable=True)   # V (grid phase L2)
     l3_voltage = Column(Float, nullable=True)   # V (grid phase L3)
@@ -39,6 +40,8 @@ class DailyEnergyStats(Base):
     battery_from_grid_kwh = Column(Float, default=0.0)
     grid_charge_pool_kwh = Column(Float, default=0.0)
     house_consumption_kwh = Column(Float, default=0.0)
+    inverter_input_kwh = Column(Float, nullable=True)  # NULL = day not measured
+    inverter_loss_kwh = Column(Float, nullable=True)   # NULL = day not measured
 
 
 class HourlyPrice(Base):

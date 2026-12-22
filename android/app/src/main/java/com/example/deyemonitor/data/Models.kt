@@ -64,6 +64,8 @@ data class SummaryStats(
     @SerializedName("inverter_input_kwh") val inverterInputKwh: Double = 0.0,
     @SerializedName("inverter_output_kwh") val inverterOutputKwh: Double = 0.0,
     @SerializedName("inverter_metrics_available") val inverterMetricsAvailable: Boolean = false,
+    @SerializedName("inverter_days") val inverterDays: Int = 0,
+    @SerializedName("inverter_measured_days") val inverterMeasuredDays: Int = 0,
     @SerializedName("grid_export_kwh") val gridExportKwh: Double,
     @SerializedName("grid_import_t1_kwh") val gridImportT1Kwh: Double,
     @SerializedName("grid_import_t2_kwh") val gridImportT2Kwh: Double,

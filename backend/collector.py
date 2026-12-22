@@ -15,7 +15,7 @@ from umodbus.exceptions import ModbusError
 from models import Base, TelemetryRaw, DailyEnergyStats, BackfillState
 from g12w_calculator import G12WCalculator
 from battery_health import BatteryHealthTracker, track_sample
-from energy_flow import ETA_CH, ETA_DIS, ETA_PV, calculate_energy_flow
+from energy_flow import ETA_CH, ETA_DIS, ETA_PV, calculate_energy_flow, inverter_input_and_loss_w
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("DeyeCollector")
@@ -54,7 +54,7 @@ POLL_INTERVAL = 10  # seconds
 # Gaps up to this length are integrated; longer outages count as one sample.
 MAX_GAP_S = 600
 AVERAGE_GAP_S = 60
-POWER_KEYS = ("pv1_power", "pv2_power", "battery_power", "grid_power", "house_power")
+POWER_KEYS = ("pv1_power", "pv2_power", "battery_power", "grid_power", "house_power", "inverter_power")
 
 # Timestamps are stored as naive UTC, but tariff zones and daily buckets
 # must follow Polish local time (including DST).
@@ -99,6 +99,9 @@ class DeyeCollector:
                 if "l2_voltage" not in columns:
                     conn.execute(text("ALTER TABLE telemetry_raw ADD COLUMN l2_voltage FLOAT"))
                     conn.commit()
+                if "inverter_power" not in columns:
+                    conn.execute(text("ALTER TABLE telemetry_raw ADD COLUMN inverter_power FLOAT"))
+                    conn.commit()
                 if "l3_voltage" not in columns:
                     conn.execute(text("ALTER TABLE telemetry_raw ADD COLUMN l3_voltage FLOAT"))
                     conn.commit()
@@ -114,6 +117,10 @@ class DeyeCollector:
                 ):
                     if col not in daily_cols:
                         conn.execute(text(f"ALTER TABLE daily_energy_stats ADD COLUMN {col} FLOAT DEFAULT 0.0"))
+                        conn.commit()
+                for col in ("inverter_input_kwh", "inverter_loss_kwh"):
+                    if col not in daily_cols:
+                        conn.execute(text(f"ALTER TABLE daily_energy_stats ADD COLUMN {col} FLOAT"))
                         conn.commit()
         self.calculator = G12WCalculator()
         self.last_time = datetime.utcnow()
@@ -144,7 +151,9 @@ class DeyeCollector:
                 grid_battery_charge_t2_kwh=0.0,
                 battery_from_grid_kwh=0.0,
                 grid_charge_pool_kwh=previous_pool,
-                house_consumption_kwh=0.0
+                house_consumption_kwh=0.0,
+                inverter_input_kwh=0.0,
+                inverter_loss_kwh=0.0
             )
             session.add(stats)
         else:
@@ -195,6 +204,11 @@ class DeyeCollector:
         stats.battery_from_grid_kwh += flow["battery_from_grid_ac_kwh"]
         stats.grid_charge_pool_kwh = flow["grid_charge_pool_kwh"]
 
+        if stats.inverter_loss_kwh is not None:
+            input_w, loss_w = inverter_input_and_loss_w(total_pv_w, bat_w, power_data["inverter_power"])
+            stats.inverter_input_kwh += (input_w * elapsed_seconds) / 3600000.0
+            stats.inverter_loss_kwh += (loss_w * elapsed_seconds) / 3600000.0
+
         # Register 653 is derived by the inverter as pv + battery + grid and
         # mixes DC/AC flows without conversion losses. Store the AC-side house
         # balance with the same conversion efficiencies as energy_flow.
@@ -237,6 +251,7 @@ class DeyeCollector:
                         battery_power=data["battery_power"],
                         grid_power=data["grid_power"],
                         house_power=data["house_power"],
+                        inverter_power=data["inverter_power"],
                         soc=data["soc"],
                         battery_temp=data["battery_temp"],
                         inverter_temp=data["inverter_temp"],
@@ -319,6 +334,7 @@ class DeyeCollector:
         soc = reg_a[588 - 540]
         battery_power = to_signed_16(reg_a[590 - 540])
         house_power = float(reg_a[653 - 540])
+        inverter_power = float(to_signed_16(reg_a[636 - 540]))
         pv1_power = float(reg_b[672 - 672])
         pv2_power = float(reg_b[673 - 672])
 
@@ -340,6 +356,7 @@ class DeyeCollector:
             "battery_power": float(battery_power),
             "grid_power": float(grid_power),
             "house_power": float(house_power),
+            "inverter_power": inverter_power,
             "pv1_power": float(pv1_power),
             "pv2_power": float(pv2_power),
             "inverter_temp": inverter_temp,

@@ -46,7 +46,7 @@ def test_counted_seconds(elapsed, counted):
 
 
 def test_long_gap_uses_mean_power():
-    before = dict(pv1_power=0, pv2_power=0, battery_power=1000, grid_power=0, house_power=900, soc=60)
+    before = dict(pv1_power=0, pv2_power=0, battery_power=1000, grid_power=0, house_power=900, inverter_power=930, soc=60)
     after = {**before, "battery_power": 3000, "soc": 58}
     assert power_over_gap(before, after, 300)["battery_power"] == 2000
     assert power_over_gap(before, after, 300)["soc"] == 58

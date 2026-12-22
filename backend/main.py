@@ -18,6 +18,8 @@ from energy_flow import (
     ENERGY_FLOW_ESTIMATE_NOTE,
     battery_period_metrics,
     house_consumption_ac_kwh,
+    inverter_period_metrics,
+    is_inverter_measured,
 )
 from g12w_calculator import G12WCalculator
 from advisor import NightChargingAdvisor
@@ -135,7 +137,7 @@ def _pv_actual_w_by_hour(db, target_date):
 MAX_HOURLY_POWER_GAP_S = 600
 
 
-def _house_power_ac_w(row):
+def _house_power_ac_w(row, inverter_measured=False):
     """Instantaneous AC-side house load from the inverter power registers.
 
     Mirrors house_consumption_ac_kwh() so the hourly chart does not use the
@@ -144,6 +146,8 @@ def _house_power_ac_w(row):
     pv_w = (row.pv1_power or 0.0) + (row.pv2_power or 0.0)
     bat_w = row.battery_power or 0.0
     grid_w = row.grid_power or 0.0
+    if inverter_measured and row.inverter_power is not None:
+        return max(0.0, row.inverter_power + grid_w)
     return max(0.0, (
         pv_w * ETA_PV
         + max(bat_w, 0.0) * ETA_DIS
@@ -169,6 +173,9 @@ def _hourly_power(db, target_date):
         .all()
     )
 
+    day_stats = db.query(DailyEnergyStats).filter(DailyEnergyStats.date == target_date).first()
+    inverter_measured = is_inverter_measured(day_stats)
+
     buckets = {}
     energies = {}
     prev_local = prev_pv = prev_house = None
@@ -178,7 +185,7 @@ def _hourly_power(db, target_date):
             prev_local = None
             continue
         pv_w = (r.pv1_power or 0.0) + (r.pv2_power or 0.0)
-        house_w = _house_power_ac_w(r)
+        house_w = _house_power_ac_w(r, inverter_measured)
         b = buckets.setdefault(local.hour, [0.0, 0.0, 0])
         b[0] += pv_w
         b[1] += house_w
@@ -213,33 +220,14 @@ def _soc_at(db, local_dt):
     )
     return row.soc if row else None
 
-_INVERTER_METRICS_NOTE = (
-    "Rejestr 653 (house_power) jest wyliczany przez falownik jako "
-    "pv1 + pv2 + battery_power + grid_power, więc bilans zacisków daje "
-    "zawsze ~0 strat i ~100% i nie mierzy sprawności konwersji falownika; "
-    "przepływy baterii są rozliczane osobno w metrykach magazynu."
-)
-
-
-def _inverter_metrics_unavailable():
-    """Inverter conversion metrics cannot be separated from these registers.
-
-    The load register is derived from the same balance, so a non-tautological
-    inverter loss/efficiency is not observable. Return compatible numeric
-    zeros plus an explicit availability flag instead of a fake 99-100%.
-    """
-    return {
-        "inverter_losses_kwh": 0.0,
-        "inverter_efficiency_pct": 0.0,
-        "inverter_input_kwh": 0.0,
-        "inverter_output_kwh": 0.0,
-        "inverter_metrics_available": False,
-        "inverter_metrics_note": _INVERTER_METRICS_NOTE,
-    }
-
-
 def _house_ac_kwh(record):
     """Canonical AC-side house consumption for one DailyEnergyStats row."""
+    if is_inverter_measured(record):
+        return max(0.0, (
+            record.pv_kwh + record.battery_discharge_kwh - record.battery_charge_kwh
+            - record.inverter_loss_kwh
+            + record.grid_import_t1_kwh + record.grid_import_t2_kwh - record.grid_export_kwh
+        ))
     return house_consumption_ac_kwh(
         getattr(record, "pv_kwh", 0.0),
         getattr(record, "battery_charge_kwh", 0.0),
@@ -636,7 +624,7 @@ def get_daily_stats(date_str: str = Query(..., alias="date", description="Format
     )
     battery_efficiency_pct = battery_metrics["battery_efficiency_pct"]
     battery_losses_kwh = battery_metrics["battery_losses_kwh"]
-    inverter_metrics = _inverter_metrics_unavailable()
+    inverter_metrics = inverter_period_metrics([stats] if stats else [])
 
     cost_t1 = t1 * RATE_T1
     cost_t2 = t2 * RATE_T2
@@ -686,7 +674,7 @@ def _compute_summary(db, d_from, d_to):
     battery_metrics = _battery_metrics_for_range(db, d_from, d_to, records)
     battery_efficiency_pct = battery_metrics["battery_efficiency_pct"]
     battery_losses_kwh = battery_metrics["battery_losses_kwh"]
-    inverter_metrics = _inverter_metrics_unavailable()
+    inverter_metrics = inverter_period_metrics(records)
 
     cost_t1 = t1 * RATE_T1
     cost_t2 = t2 * RATE_T2
@@ -817,13 +805,11 @@ def get_inverter_efficiency_stats(
             raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
 
     records = query.all()
+    metrics = inverter_period_metrics(records)
     return {
-        "total_input_kwh": 0.0,
-        "total_output_kwh": 0.0,
-        "inverter_efficiency_pct": 0.0,
-        "inverter_losses_kwh": 0.0,
-        "inverter_metrics_available": False,
-        "inverter_metrics_note": _INVERTER_METRICS_NOTE,
+        "total_input_kwh": metrics["inverter_input_kwh"],
+        "total_output_kwh": metrics["inverter_output_kwh"],
+        **metrics,
         "records_count": len(records)
     }
 
