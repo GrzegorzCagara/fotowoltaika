@@ -17,6 +17,7 @@ import com.example.deyemonitor.data.SelfSufficiencyResponse
 import com.example.deyemonitor.data.SolarStringsResponse
 import com.example.deyemonitor.data.SummaryStats
 import com.example.deyemonitor.data.VoltageResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -77,6 +78,9 @@ class MainViewModel : ViewModel() {
 
     private val _salesError = MutableStateFlow<String?>(null)
     val salesError: StateFlow<String?> = _salesError.asStateFlow()
+
+    private val _connected = MutableStateFlow(true)
+    val connected: StateFlow<Boolean> = _connected.asStateFlow()
 
     private var summaryFrom = ""
     private var summaryTo = ""
@@ -140,10 +144,13 @@ class MainViewModel : ViewModel() {
                     _liveStatus.value = apiService.getLiveStatus()
                     _alerts.value = apiService.getAlerts().alerts
                     _batteryRange.value = apiService.getBatteryRange()
+                    _connected.value = true
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    // Handle network error
+                    _connected.value = false
                 }
-                delay(3000)
+                delay(10_000)
             }
         }
     }

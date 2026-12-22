@@ -15,17 +15,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,7 +52,7 @@ fun AlertyScreen(viewModel: MainViewModel, onBack: () -> Unit = {}) {
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Filled.ArrowBack, null, tint = Solar.InkSoft, modifier = Modifier.size(20.dp))
+                Icon(Icons.Filled.ArrowBack, "Wstecz", tint = Solar.InkSoft, modifier = Modifier.size(20.dp))
             }
             Column(modifier = Modifier.padding(start = 8.dp)) {
                 Text("Powiadomienia", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Solar.Ink)
@@ -78,21 +73,6 @@ fun AlertyScreen(viewModel: MainViewModel, onBack: () -> Unit = {}) {
             }
         } else {
             alerts.forEach { AlertRow(it) }
-        }
-
-        FwCard(title = "Raporty automatyczne") {
-            var autoReports by rememberSaveable { mutableStateOf(true) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Description, null, tint = EnergyColors.Accent, modifier = Modifier.size(18.dp))
-                Column(modifier = Modifier.weight(1f).padding(start = 10.dp)) {
-                    Text("Raport tygodniowy", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Solar.Ink)
-                    Text("Podsumowanie e-mail co poniedziałek", fontSize = 12.sp, color = Solar.Faint)
-                }
-                Switch(
-                    checked = autoReports,
-                    onCheckedChange = { autoReports = it }
-                )
-            }
         }
     }
 }

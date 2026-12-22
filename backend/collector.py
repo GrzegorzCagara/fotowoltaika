@@ -22,7 +22,10 @@ logger = logging.getLogger("DeyeCollector")
 
 import os
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATABASE_URL = f"sqlite:///{os.path.join(BASE_DIR, 'energy.db').replace(os.sep, '/')}"
+DATABASE_URL = os.environ.get(
+    "ENERGY_DB_URL",
+    f"sqlite:///{os.path.join(BASE_DIR, 'energy.db').replace(os.sep, '/')}",
+)
 engine = create_engine(
     DATABASE_URL,
     connect_args={"check_same_thread": False, "timeout": 30},
@@ -48,6 +51,10 @@ INVERTER_PORT = 8899
 INVERTER_SERIAL = 1110731616
 SLAVE_ID = 1
 POLL_INTERVAL = 10  # seconds
+# Gaps up to this length are integrated; longer outages count as one sample.
+MAX_GAP_S = 600
+AVERAGE_GAP_S = 60
+POWER_KEYS = ("pv1_power", "pv2_power", "battery_power", "grid_power", "house_power")
 
 # Timestamps are stored as naive UTC, but tariff zones and daily buckets
 # must follow Polish local time (including DST).
@@ -58,10 +65,21 @@ def to_signed_16(val: int) -> int:
         return val - 65536
     return val
 
+def counted_seconds(elapsed: float) -> float:
+    return elapsed if 0 < elapsed <= MAX_GAP_S else POLL_INTERVAL
+
+
+def power_over_gap(previous, current, seconds):
+    """Mean of both ends for a gap; the current sample for regular polling."""
+    if previous is None or seconds <= AVERAGE_GAP_S:
+        return current
+    return {**current, **{k: (previous[k] + current[k]) / 2.0 for k in POWER_KEYS}}
+
+
 class DeyeCollector:
     def __init__(self, health_tracker=None):
         Base.metadata.create_all(bind=engine)
-        self.health_tracker = health_tracker or BatteryHealthTracker(battery_capacity_kwh=16.0)
+        self.health_tracker = health_tracker or BatteryHealthTracker(capacity_kwh=16.0)
         with engine.connect() as conn:
             result = conn.execute(text("PRAGMA table_info(telemetry_raw)"))
             columns = [row[1] for row in result.fetchall()]
@@ -99,6 +117,7 @@ class DeyeCollector:
                         conn.commit()
         self.calculator = G12WCalculator()
         self.last_time = datetime.utcnow()
+        self.last_data = None
 
     def update_daily_stats(self, session, dt: datetime, power_data, zone: str, elapsed_seconds: float, commit: bool = True):
         today = dt.date()
@@ -203,10 +222,9 @@ class DeyeCollector:
             if data:
                 now = datetime.utcnow()
                 local_now = now.replace(tzinfo=timezone.utc).astimezone(WARSAW)
-                elapsed = (now - self.last_time).total_seconds()
-                if elapsed <= 0 or elapsed > 60:
-                    elapsed = POLL_INTERVAL
-                self.last_time = now
+                raw_elapsed = (now - self.last_time).total_seconds()
+                elapsed = counted_seconds(raw_elapsed)
+                energy_data = power_over_gap(self.last_data, data, elapsed)
 
                 zone = self.calculator.get_tariff_zone(local_now)
 
@@ -228,12 +246,14 @@ class DeyeCollector:
                         l3_voltage=data.get("l3_voltage")
                     )
                     session.add(telemetry)
-                    self.update_daily_stats(session, local_now, data, zone, elapsed, commit=False)
+                    self.update_daily_stats(session, local_now, energy_data, zone, elapsed, commit=False)
                     track_sample(session, self.health_tracker, local_now,
-                                 data["battery_power"], data["battery_temp"], elapsed,
+                                 energy_data["battery_power"], data["battery_temp"], elapsed,
                                  commit=False)
                     # One transaction/commit for telemetry + daily stats + health.
                     session.commit()
+                    self.last_time = now
+                    self.last_data = data
                 except Exception:
                     session.rollback()
                     logger.exception("Database write failed; telemetry sample not stored")
@@ -288,13 +308,13 @@ class DeyeCollector:
         inverter_temp = (inv_temp_raw - 1000) / 10.0
         if inverter_temp < -20 or inverter_temp > 120:
             logger.warning("Inverter temperature out of range: raw=%s -> %.1f", inv_temp_raw, inverter_temp)
-            inverter_temp = 32.5
+            inverter_temp = None
 
         bat_temp_raw = to_signed_16(reg_a[586 - 540])
         battery_temp = (bat_temp_raw - 1000) / 10.0
         if battery_temp < -20 or battery_temp > 100:
             logger.warning("Battery temperature out of range: raw=%s -> %.1f", bat_temp_raw, battery_temp)
-            battery_temp = 24.0
+            battery_temp = None
 
         soc = reg_a[588 - 540]
         battery_power = to_signed_16(reg_a[590 - 540])

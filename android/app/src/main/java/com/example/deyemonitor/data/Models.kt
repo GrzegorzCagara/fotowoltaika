@@ -3,7 +3,9 @@ package com.example.deyemonitor.data
 import com.google.gson.annotations.SerializedName
 
 data class LiveStatus(
-    val timestamp: String,
+    val timestamp: String?,
+    val stale: Boolean = false,
+    @SerializedName("age_seconds") val ageSeconds: Long? = null,
     @SerializedName("pv1_power") val pv1Power: Double,
     @SerializedName("pv2_power") val pv2Power: Double,
     @SerializedName("total_pv_power") val totalPvPower: Double,
@@ -11,8 +13,8 @@ data class LiveStatus(
     @SerializedName("grid_power") val gridPower: Double,
     @SerializedName("house_power") val housePower: Double,
     val soc: Double,
-    @SerializedName("battery_temp") val batteryTemp: Double,
-    @SerializedName("inverter_temp") val inverterTemp: Double,
+    @SerializedName("battery_temp") val batteryTemp: Double?,
+    @SerializedName("inverter_temp") val inverterTemp: Double?,
     @SerializedName("tariff_zone") val tariffZone: String
 )
 
@@ -21,7 +23,8 @@ data class DailyStats(
     @SerializedName("pv_kwh") val pvKwh: Double,
     @SerializedName("battery_charge_kwh") val batteryChargeKwh: Double,
     @SerializedName("battery_discharge_kwh") val batteryDischargeKwh: Double,
-    @SerializedName("battery_efficiency_pct") val batteryEfficiencyPct: Double,
+    @SerializedName("battery_efficiency_pct") val batteryEfficiencyPct: Double?,
+    @SerializedName("battery_dc_efficiency_pct") val batteryDcEfficiencyPct: Double? = null,
     @SerializedName("battery_losses_kwh") val batteryLossesKwh: Double,
     @SerializedName("inverter_losses_kwh") val inverterLossesKwh: Double = 0.0,
     @SerializedName("inverter_efficiency_pct") val inverterEfficiencyPct: Double = 0.0,
@@ -53,7 +56,8 @@ data class SummaryStats(
     @SerializedName("pv_kwh") val pvKwh: Double,
     @SerializedName("battery_charge_kwh") val batteryChargeKwh: Double,
     @SerializedName("battery_discharge_kwh") val batteryDischargeKwh: Double,
-    @SerializedName("battery_efficiency_pct") val batteryEfficiencyPct: Double,
+    @SerializedName("battery_efficiency_pct") val batteryEfficiencyPct: Double?,
+    @SerializedName("battery_dc_efficiency_pct") val batteryDcEfficiencyPct: Double? = null,
     @SerializedName("battery_losses_kwh") val batteryLossesKwh: Double,
     @SerializedName("inverter_losses_kwh") val inverterLossesKwh: Double = 0.0,
     @SerializedName("inverter_efficiency_pct") val inverterEfficiencyPct: Double = 0.0,
@@ -76,13 +80,15 @@ data class SummaryStats(
     @SerializedName("cost_t2_pln") val costT2Pln: Double,
     @SerializedName("cost_g12w_pln") val costG12wPln: Double,
     @SerializedName("cost_g11_pln") val costG11Pln: Double,
-    @SerializedName("period_savings_pln") val periodSavingsPln: Double
+    @SerializedName("period_savings_pln") val periodSavingsPln: Double,
+    @SerializedName("export_value_pln") val exportValuePln: Double? = null
 )
 
 data class BatteryEfficiencyResponse(
     @SerializedName("total_charged_kwh") val totalChargedKwh: Double,
     @SerializedName("total_discharged_kwh") val totalDischargedKwh: Double,
-    @SerializedName("battery_efficiency_pct") val batteryEfficiencyPct: Double,
+    @SerializedName("battery_efficiency_pct") val batteryEfficiencyPct: Double?,
+    @SerializedName("battery_dc_efficiency_pct") val batteryDcEfficiencyPct: Double? = null,
     @SerializedName("battery_losses_kwh") val batteryLossesKwh: Double,
     @SerializedName("records_count") val recordsCount: Int
 )
@@ -99,8 +105,8 @@ data class DiagnosticsResponse(
     val warnings: List<String>,
     @SerializedName("estimated_cycles") val estimatedCycles: Double,
     @SerializedName("estimated_soh") val estimatedSoh: Double,
-    @SerializedName("inverter_temp") val inverterTemp: Double,
-    @SerializedName("battery_temp") val batteryTemp: Double
+    @SerializedName("inverter_temp") val inverterTemp: Double?,
+    @SerializedName("battery_temp") val batteryTemp: Double?
 )
 
 data class BatteryHealthResponse(
@@ -277,7 +283,8 @@ data class EnergySalesResponse(
     val month: SalesPeriod,
     val year: SalesPeriod,
     val total: SalesPeriod,
-    val alerts: List<PriceAlert>
+    val alerts: List<PriceAlert>,
+    @SerializedName("tariff_zones") val tariffZones: Map<String, List<String>>? = null
 )
 
 data class VoltagePoint(

@@ -15,8 +15,8 @@ class TelemetryRaw(Base):
     grid_power = Column(Float, default=0.0)     # W (+ importing, - exporting)
     house_power = Column(Float, default=0.0)    # W
     soc = Column(Float, default=0.0)            # %
-    battery_temp = Column(Float, default=25.0)  # °C
-    inverter_temp = Column(Float, default=30.0) # °C
+    battery_temp = Column(Float, nullable=True)  # °C
+    inverter_temp = Column(Float, nullable=True) # °C
     tariff_zone = Column(String(10), default="T2") # T1 or T2
     l1_voltage = Column(Float, nullable=True)   # V (grid phase L1)
     l2_voltage = Column(Float, nullable=True)   # V (grid phase L2)

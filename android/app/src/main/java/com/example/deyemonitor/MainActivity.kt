@@ -61,7 +61,6 @@ private data class TabSpec(val route: String, val label: String, val icon: Image
 @Composable
 fun MainAppScaffold(viewModel: MainViewModel) {
     val navController = rememberNavController()
-    var selectedTab by remember { mutableStateOf(0) }
 
     val tabs = listOf(
         TabSpec("teraz", "Teraz", Icons.Filled.Bolt),
@@ -81,13 +80,12 @@ fun MainAppScaffold(viewModel: MainViewModel) {
                     containerColor = Solar.NavBar,
                     tonalElevation = 0.dp
                 ) {
-                    tabs.forEachIndexed { i, tab ->
+                    tabs.forEach { tab ->
                         NavigationBarItem(
-                            selected = selectedTab == i,
+                            selected = currentRoute == tab.route,
                             onClick = {
-                                if (selectedTab != i) {
+                                if (currentRoute != tab.route) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    selectedTab = i
                                 }
                                 navController.navigate(tab.route) {
                                     popUpTo(navController.graph.startDestinationId) { saveState = true }
@@ -100,7 +98,7 @@ fun MainAppScaffold(viewModel: MainViewModel) {
                                     modifier = Modifier
                                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
                                         .background(
-                                            if (selectedTab == i) EnergyColors.Accent.copy(alpha = 0.14f)
+                                            if (currentRoute == tab.route) EnergyColors.Accent.copy(alpha = 0.14f)
                                             else Color.Transparent
                                         )
                                         .padding(horizontal = 14.dp, vertical = 4.dp)
@@ -133,7 +131,6 @@ fun MainAppScaffold(viewModel: MainViewModel) {
                     viewModel,
                     onAlerts = { navController.navigate("alerty") },
                     onMarket = {
-                        selectedTab = 1
                         navController.navigate("rynek") {
                             popUpTo(navController.graph.startDestinationId) { saveState = true }
                             launchSingleTop = true

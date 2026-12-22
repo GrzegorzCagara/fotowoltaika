@@ -26,7 +26,7 @@ Backend to FastAPI w `backend/main.py`, działa na porcie **8000**, autoryzacja 
   APK debug: `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Parametry operations (do szybkiego przypomnienia)
-- Token API: w `backend/.env` na mini PC oraz konstanty w `ApiService.kt` (ten sam token w obu miejscach).
+- Token API: w `backend/.env` na mini PC oraz `deye.api.token=<token>` w `android/local.properties` (ten sam token w obu miejscach; plik nie jest w repo).
 - Test działania: `https://debian-server.tail8124e8.ts.net/api/v1/live` (401 bez tokena = OK).
 - Zatrzymanie funnela: `sudo tailscale funnel reset`. Włączenie znów: `sudo tailscale funnel --bg 8000`.
 

@@ -78,15 +78,15 @@ fun TerazScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}, onMarket: (
     val forecast by viewModel.forecast.collectAsState()
     val sales by viewModel.energySales.collectAsState()
     val alerts by viewModel.alerts.collectAsState()
+    val connected by viewModel.connected.collectAsState()
     val productionCurve = todayProductionKw(forecast)
 
     FwScreen {
         ScreenHeader(
             title = "Dom",
-            subtitle = "na żywo",
             alertCount = alerts.size,
             onAlerts = onAlerts,
-            live = true
+            freshness = freshnessOf(live, connected)
         )
 
         val negPrice = negativePriceBanner(sales)
@@ -94,8 +94,8 @@ fun TerazScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}, onMarket: (
             FwBanner(
                 icon = Icons.Filled.Warning,
                 tint = EnergyColors.Warn,
-                title = "Cena RCE ujemna (−${f2(negPrice)} zł/kWh)",
-                message = "Eksport ograniczony. Nadwyżka PV idzie do baterii."
+                title = "Ujemna cena energii (${f2(negPrice)} zł/kWh)",
+                message = "Eksport w tej godzinie nic nie daje. Zużyj nadwyżkę lub ładuj baterię."
             )
         }
         alerts.take(2).forEach { a ->
@@ -114,7 +114,7 @@ fun TerazScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}, onMarket: (
             KpiTile(
                 label = "Produkcja PV",
                 dot = EnergyColors.Solar,
-                value = kw(live?.totalPvPower ?: 0.0),
+                value = live?.let { kw(it.totalPvPower) } ?: "—",
                 unit = "kW",
                 chart = if (productionCurve.size >= 2) {
                     { Sparkline(productionCurve, color = EnergyColors.Solar, maxValue = 8f) }
@@ -124,7 +124,7 @@ fun TerazScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}, onMarket: (
             KpiTile(
                 label = "Bateria",
                 dot = EnergyColors.Batt,
-                value = "${live?.soc?.roundToInt() ?: 0}",
+                value = live?.soc?.roundToInt()?.toString() ?: "—",
                 unit = "%",
                 meter = (live?.soc?.toFloat() ?: 0f) / 100f,
                 meterColor = EnergyColors.Batt,
@@ -136,7 +136,7 @@ fun TerazScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}, onMarket: (
             KpiTile(
                 label = "Zużycie domu",
                 dot = EnergyColors.Home,
-                value = kw(live?.housePower ?: 0.0),
+                value = live?.let { kw(it.housePower) } ?: "—",
                 unit = "kW",
                 sub = "Dziś: ${f1(daily?.houseConsumptionKwh ?: 0.0)} kWh",
                 modifier = Modifier.weight(1f)
@@ -144,7 +144,7 @@ fun TerazScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}, onMarket: (
             KpiTile(
                 label = "Sieć (netto)",
                 dot = EnergyColors.Grid,
-                value = kw(live?.gridPower ?: 0.0),
+                value = live?.let { kw(it.gridPower) } ?: "—",
                 unit = "kW",
                 sub = gridSub(live, daily),
                 modifier = Modifier.weight(1f)
@@ -162,7 +162,7 @@ private fun batterySub(live: LiveStatus?): String {
         live.batteryPower > 50.0 -> "Rozładowanie"
         else -> "Bezczynna"
     }
-    return "$dir ${kw(abs(live.batteryPower))} kW · ${f1(live.batteryTemp)} °C"
+    return "$dir ${kw(abs(live.batteryPower))} kW · ${live.batteryTemp?.let(::f1) ?: "—"} °C"
 }
 
 private fun gridSub(live: LiveStatus?, daily: DailyStats?): String {
@@ -214,7 +214,7 @@ private fun AdvisorCard(advisor: AdvisorResponse?, forecast: ForecastResponse?, 
                 color = Solar.Ink
             )
             Text(
-                advisorWhy(advisor, sales),
+                advisorWhy(advisor),
                 fontSize = 13.sp,
                 color = Solar.InkSoft,
                 lineHeight = 19.sp
@@ -234,7 +234,7 @@ private fun AdvisorCard(advisor: AdvisorResponse?, forecast: ForecastResponse?, 
                     .clickable(onClick = onMarket)
                     .padding(vertical = 4.dp)
             ) {
-                Text("Plan dnia", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = EnergyColors.Accent)
+                Text("Zobacz ceny", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = EnergyColors.Accent)
                 Icon(Icons.Filled.ChevronRight, null, tint = EnergyColors.Accent, modifier = Modifier.size(14.dp))
             }
         }
@@ -256,13 +256,10 @@ private fun ChipDot(color: Color, text: String) {
     }
 }
 
-private fun advisorWhy(advisor: AdvisorResponse?, sales: EnergySalesResponse?): String {
-    val best = sales?.prices?.takeLast(24)?.maxOfOrNull { it.pricePlnPerKwh } ?: 0.0
-    return if (advisor?.shouldCharge == true) {
-        "Wieczorem cena wzrośnie do ${f2(best)} zł/kWh. Wtedy zasilaj dom z baterii i sprzedawaj całą produkcję."
-    } else {
-        "Bateria i prognoza są w porządku — trzymaj autokonsumpcję i obserwuj rynek wieczorem."
-    }
+private fun advisorWhy(advisor: AdvisorResponse?): String = when {
+    advisor == null -> "Czekam na dane z serwera."
+    advisor.shouldCharge -> "Naładuj w taniej strefie T2, a w drogiej T1 zasilaj dom z baterii."
+    else -> "Ładowanie z sieci nie jest teraz potrzebne. Zużywaj własną energię z PV i baterii."
 }
 
 private fun todayProductionKw(fc: ForecastResponse?): List<Float> {

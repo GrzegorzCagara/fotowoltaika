@@ -135,5 +135,6 @@ Test na Windows: zarejestrowano `Rpt` (Segoe UI), PDF z polskimi znakami wygener
 
 ## 19. Domyślny token API  ✅ [x]
 Plik: `backend/auth.py`
-- [x] Fallback `dev-only-change-me` ustawiany jest tylko z `logger.warning(...)` (zamiast `print`), więc trafia do logu aplikacji/ systemd. Token z `API_TOKEN` lub `backend/.env` ma pierwszeństwo.
+- [x] Aktualizacja 2026-12: fallback usunięty, backend bez `API_TOKEN` nie wystartuje.
+- [x] (Wcześniej) Fallback `dev-only-change-me` ustawiany był tylko z `logger.warning(...)` (zamiast `print`), więc trafia do logu aplikacji/ systemd. Token z `API_TOKEN` lub `backend/.env` ma pierwszeństwo.
 Test: import bez zmiennej i bez `.env` → token `dev-only-change-me` + warning w logu; z `.env` → token z pliku, bez warningu.
