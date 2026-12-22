@@ -54,6 +54,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.deyemonitor.BuildConfig
 import com.example.deyemonitor.data.AdvisorResponse
 import com.example.deyemonitor.data.DailyStats
 import com.example.deyemonitor.data.EnergySalesResponse
@@ -76,6 +77,8 @@ fun TerazScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}, onMarket: (
     val daily by viewModel.dailyStats.collectAsState()
     val advisor by viewModel.advisor.collectAsState()
     val chargePlan by viewModel.chargePlan.collectAsState()
+    val controlBusy by viewModel.controlBusy.collectAsState()
+    val controlError by viewModel.controlError.collectAsState()
     val forecast by viewModel.forecast.collectAsState()
     val sales by viewModel.energySales.collectAsState()
     val alerts by viewModel.alerts.collectAsState()
@@ -109,7 +112,13 @@ fun TerazScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}, onMarket: (
         }
 
         AdvisorCard(advisor, forecast, sales, onMarket)
-        chargePlan?.let { ChargePlanCard(it) }
+        chargePlan?.let { plan ->
+            ChargePlanCard(plan) {
+                if (BuildConfig.CONTROL_TOKEN.isNotEmpty()) {
+                    BatteryControls(plan, controlBusy, controlError, viewModel::sendControl)
+                }
+            }
+        }
         PowerFlowCard(live)
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

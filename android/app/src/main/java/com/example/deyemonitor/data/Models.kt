@@ -107,8 +107,27 @@ data class ChargePlanResponse(
     val available: Boolean = false,
     @SerializedName("dry_run") val dryRun: Boolean = true,
     val slots: List<ChargeSlot> = emptyList(),
-    val comparison: PlanComparison? = null
+    val comparison: PlanComparison? = null,
+    val control: ControlStatus? = null
 )
+
+data class ControlStatus(
+    val mode: String = "off",
+    val probed: Boolean = false,
+    val override: String? = null,
+    @SerializedName("last_write_at") val lastWriteAt: String? = null,
+    val error: String? = null
+)
+
+data class ApiError(val detail: String? = null)
+
+enum class ControlCommand(val path: String) {
+    ENABLE("mode/auto"),
+    DISABLE("mode/off"),
+    CHARGE_NOW("override/charge"),
+    HOLD("override/hold"),
+    FOLLOW_PLAN("override/plan")
+}
 
 data class ChargeSlot(
     val start: String,
