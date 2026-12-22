@@ -1,6 +1,7 @@
 package com.example.deyemonitor.data
 
 import android.os.Build
+import com.example.deyemonitor.BuildConfig
 import okhttp3.OkHttpClient
 import okhttp3.ResponseBody
 import retrofit2.Response
@@ -80,7 +81,6 @@ interface ApiService {
         private const val PORT = 8000
         private const val USE_REMOTE_URL = true
         private const val REMOTE_URL = "https://debian-server.tail8124e8.ts.net/"
-        private const val API_TOKEN = "rGveMJ0HIZVeldP3kU0T8QA3xQuu8zGDHrHoqprzJBw="
 
         private val isEmulator: Boolean =
             Build.FINGERPRINT.startsWith("generic") ||
@@ -99,7 +99,7 @@ interface ApiService {
             .addInterceptor { chain ->
                 val request = chain.request()
                     .newBuilder()
-                    .header("Authorization", "Bearer $API_TOKEN")
+                    .header("Authorization", "Bearer ${BuildConfig.API_TOKEN}")
                     .build()
                 chain.proceed(request)
             }

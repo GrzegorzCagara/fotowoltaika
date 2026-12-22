@@ -2,7 +2,6 @@ package com.example.deyemonitor.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +19,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.EnergySavingsLeaf
-import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.Warning
@@ -50,13 +48,11 @@ import com.example.deyemonitor.data.BatteryHealthResponse
 import com.example.deyemonitor.data.DiagnosticsResponse
 import com.example.deyemonitor.data.LiveStatus
 import com.example.deyemonitor.data.SolarStringsResponse
-import com.example.deyemonitor.data.SummaryStats
 import com.example.deyemonitor.data.VoltageLossDay
 import com.example.deyemonitor.data.VoltagePoint
 import com.example.deyemonitor.data.VoltageResponse
 import com.example.deyemonitor.ui.theme.EnergyColors
 import com.example.deyemonitor.ui.theme.Solar
-import java.time.LocalDate
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -73,8 +69,8 @@ fun SprzetScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}) {
     val health by viewModel.batteryHealth.collectAsState()
     val strings by viewModel.solarStrings.collectAsState()
     val voltage by viewModel.voltage.collectAsState()
-    val summary by viewModel.summaryStats.collectAsState()
     val alerts by viewModel.alerts.collectAsState()
+    val connected by viewModel.connected.collectAsState()
 
     Column(
         modifier = Modifier
@@ -87,7 +83,7 @@ fun SprzetScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}) {
             subtitle = "diagnostyka i ochrona",
             alertCount = alerts.size,
             onAlerts = onAlerts,
-            live = true
+            freshness = freshnessOf(live, connected)
         )
 
         val vOk = voltage?.status == "ok" || voltage?.status == "warn" || voltage?.status == "brak"
@@ -99,7 +95,6 @@ fun SprzetScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}) {
 
         VoltageCard(voltage)
         FuseAndLossesCards(voltage)
-        InverterCard(summary)
         BatteryCard(live, diag, range, health)
         StringsCard(live, strings)
         DiagnostykaCard(diag)
@@ -316,8 +311,6 @@ private fun FuseAndLossesCards(v: VoltageResponse?) {
             color = Solar.Faint,
             lineHeight = 15.sp
         )
-        FwDivider()
-        ReportButtonRow()
     }
 }
 
@@ -423,24 +416,6 @@ private fun VoltageLossChart(series: List<VoltageLossDay>?) {
 private fun axisVal(v: Double): String =
     if (v >= 10.0) String.format("%.0f", v) else String.format("%.1f", v)
 
-@Composable
-private fun ReportButtonRow() {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(EnergyColors.Accent)
-            .clickable { }
-            .padding(vertical = 12.dp)
-    ) {
-        Icon(Icons.Filled.PictureAsPdf, null, tint = Color.Black, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(8.dp))
-        Text("Raport reklamacyjny dla operatora", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.Black)
-    }
-}
-
 /* ==================== status ==================== */
 
 @Composable
@@ -463,58 +438,6 @@ private fun StatusChip(label: String, online: Boolean, icon: ImageVector, modifi
 }
 
 @Composable
-private fun InverterCard(s: SummaryStats?) {
-    val hasData = (s?.inverterMetricsAvailable == true) && (s.inverterInputKwh > 0.001)
-    val eff = if (hasData) s!!.inverterEfficiencyPct.coerceIn(0.0, 100.0) else 0.0
-    val input = if (hasData) s!!.inverterInputKwh else 0.0
-    val losses = if (hasData) s!!.inverterLossesKwh else 0.0
-    val period = if (s != null) "${shortDate(s.from)}\u2013${shortDate(s.to)}" else "\u2014"
-
-    FwCard(
-        title = "Falownik",
-        aside = {
-            FwPill(
-                if (hasData) "Sprawny" else "Brak danych",
-                if (hasData) EnergyColors.Good else Solar.Faint,
-                (if (hasData) EnergyColors.Good else Solar.Faint).copy(alpha = 0.12f)
-            )
-        }
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            FwGauge(
-                value = (eff / 100.0).toFloat(),
-                size = 96.dp,
-                strokeWidth = 10.dp,
-                colors = listOf(EnergyColors.Accent),
-                center = {
-                    Text(if (hasData) "${eff.roundToInt()}%" else "—", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Solar.Ink)
-                }
-            )
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                MiniRow("Straty", if (hasData) "${f1(losses)} kWh" else "—", EnergyColors.Warn)
-                MiniRow("Przetworzono", if (hasData) "${f1(input)} kWh" else "—", EnergyColors.Accent)
-                MiniRow("Okres", period, Solar.InkSoft)
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            if (hasData)
-                "Bilans zacisków falownika (MPPT, ładowarka, DC/AC, pobór jałowy). Straty wewnętrzne baterii liczone osobno."
-            else
-                "Bilans falownika niedostępny: rejestr 653 (zużycie domu) jest wyliczany z PV + baterii + sieci, więc nie mierzy strat konwersji. Straty magazynu liczone osobno.",
-            fontSize = 12.sp,
-            color = Solar.Faint,
-            lineHeight = 16.sp
-        )
-    }
-}
-
-private fun shortDate(iso: String): String = runCatching {
-    val d = LocalDate.parse(iso)
-    "${d.dayOfMonth}.${d.monthValue}"
-}.getOrDefault(iso)
-
-@Composable
 private fun BatteryCard(
     live: LiveStatus?,
     diag: DiagnosticsResponse?,
@@ -522,32 +445,37 @@ private fun BatteryCard(
     health: BatteryHealthResponse?
 ) {
     val soc = live?.soc ?: 0.0
-    val soh = health?.estimatedSohPercent ?: diag?.estimatedSoh ?: 0.0
+    val soh = health?.estimatedSohPercent ?: diag?.estimatedSoh
     val cycles = health?.actualCycles ?: diag?.estimatedCycles ?: 0.0
-    val temp = live?.batteryTemp ?: diag?.batteryTemp ?: 0.0
-    val healthy = soh >= 90.0
+    val temp = live?.batteryTemp ?: diag?.batteryTemp
+    val (healthText, healthColor) = when {
+        soh == null -> "Brak danych" to Solar.Faint
+        soh >= 90.0 -> "Zdrowa" to EnergyColors.Good
+        else -> "Zużyta" to EnergyColors.Warn
+    }
 
     FwCard(
         title = "Bateria",
         aside = {
             FwPill(
-                if (healthy) "Zdrowa" else "Zużyta",
-                if (healthy) EnergyColors.Good else EnergyColors.Warn,
-                (if (healthy) EnergyColors.Good else EnergyColors.Warn).copy(alpha = 0.12f)
+                healthText,
+                healthColor,
+                healthColor.copy(alpha = 0.12f)
             )
         }
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
             FwDonut(
-                segs = listOf((soh / 100.0).toFloat() to EnergyColors.Batt),
-                center = "${soh.roundToInt()}%",
-                sub = "SOH",
+                segs = listOf(((soh ?: 0.0) / 100.0).toFloat() to EnergyColors.Batt),
+                center = soh?.let { "${it.roundToInt()}%" } ?: "—",
+                sub = "SOH (szac.)",
+                total = 1f,
                 size = 108.dp,
                 strokeWidth = 11.dp
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 MiniRow("Cykle", "${cycles.roundToInt()}", EnergyColors.Accent)
-                MiniRow("Temp. ogniw", "${f1(temp)} °C", EnergyColors.Warn)
+                MiniRow("Temp. ogniw", "${temp?.let(::f1) ?: "—"} °C", EnergyColors.Warn)
                 MiniRow("Pojemność", "${f1(range?.usableCapacityKwh ?: 0.0)} kWh", EnergyColors.Batt)
                 MiniRow("Do pełna z PV", "${f1(range?.solarHoursToFull ?: 0.0)} h", EnergyColors.Solar)
             }
@@ -560,8 +488,8 @@ private fun BatteryCard(
         }
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TemperatureCell("Bateria", "${f1(temp)} °C", Icons.Filled.Thermostat)
-            TemperatureCell("Falownik", "${f1(live?.inverterTemp ?: diag?.inverterTemp ?: 0.0)} °C", Icons.Filled.Speed)
+            TemperatureCell("Bateria", "${temp?.let(::f1) ?: "—"} °C", Icons.Filled.Thermostat)
+            TemperatureCell("Falownik", "${(live?.inverterTemp ?: diag?.inverterTemp)?.let(::f1) ?: "—"} °C", Icons.Filled.Speed)
             TemperatureCell("Taryfa", live?.tariffZone ?: "—", Icons.Filled.Bolt)
         }
         health?.let { h ->
@@ -616,12 +544,12 @@ private fun StringsCard(live: LiveStatus?, strings: SolarStringsResponse?) {
     FwCard(title = "Łańcuchy PV") {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Icon(Icons.Filled.EnergySavingsLeaf, null, tint = EnergyColors.Solar, modifier = Modifier.size(13.dp))
-            Text("${f1(pv1 + pv2)} kW teraz", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Solar.Ink)
+            Text("${f1((pv1 + pv2) / 1000.0)} kW teraz", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Solar.Ink)
         }
         Spacer(Modifier.height(10.dp))
-        HBar("PV1", "${f1(pv1)} kW", EnergyColors.Solar, (pv1 / totalLive).toFloat())
+        HBar("PV1", "${f1(pv1 / 1000.0)} kW", EnergyColors.Solar, (pv1 / totalLive).toFloat())
         Spacer(Modifier.height(8.dp))
-        HBar("PV2", "${f1(pv2)} kW", EnergyColors.West, (pv2 / totalLive).toFloat())
+        HBar("PV2", "${f1(pv2 / 1000.0)} kW", EnergyColors.West, (pv2 / totalLive).toFloat())
         FwDivider()
         strings?.let { srt ->
             if (srt.totalKwh > 0) {

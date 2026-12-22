@@ -242,7 +242,7 @@ fun ScreenHeader(
     subtitle: String? = null,
     alertCount: Int = 0,
     onAlerts: () -> Unit = {},
-    live: Boolean = false,
+    freshness: Freshness? = null,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -251,9 +251,9 @@ fun ScreenHeader(
         verticalAlignment = Alignment.Top
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            if (subtitle != null || live) {
+            if (subtitle != null || freshness != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (live) LivePill()
+                    freshness?.let { LivePill(it.label, it.tint) }
                     if (subtitle != null) {
                         Text(subtitle, fontSize = 12.sp, color = Solar.Faint, fontWeight = FontWeight.Medium)
                     }
@@ -277,7 +277,7 @@ fun ScreenHeader(
                     .clickable(onClick = onAlerts),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Filled.Notifications, null, tint = Solar.InkSoft, modifier = Modifier.size(20.dp))
+                Icon(Icons.Filled.Notifications, "Powiadomienia", tint = Solar.InkSoft, modifier = Modifier.size(20.dp))
             }
             if (alertCount > 0) {
                 Box(
@@ -553,11 +553,12 @@ fun FwDonut(
     sub: String? = null,
     size: Dp = 128.dp,
     strokeWidth: Dp = 12.dp,
+    total: Float? = null,
     modifier: Modifier = Modifier
 ) {
     Box(contentAlignment = Alignment.Center, modifier = modifier.size(size)) {
         Canvas(Modifier.fillMaxSize()) {
-            val tot = segs.sumOf { it.first.toDouble() }.toFloat().coerceAtLeast(0.0001f)
+            val tot = total ?: segs.sumOf { it.first.toDouble() }.toFloat().coerceAtLeast(0.0001f)
             val r = (size.toPx() - strokeWidth.toPx()) / 2f
             val cx = this.size.width / 2f
             val cy = this.size.height / 2f

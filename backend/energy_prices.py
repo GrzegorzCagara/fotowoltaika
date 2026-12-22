@@ -9,12 +9,15 @@ import requests
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from g12w_calculator import G12WCalculator
 from models import HourlyExport, HourlyPrice, TelemetryRaw
 
 logger = logging.getLogger("DeyeMonitor")
 
+PRICE_SOURCE = "TGE RDN"
 TGE_URL = "https://tge.pl/energia-elektryczna-rdn"
 WARSAW = ZoneInfo("Europe/Warsaw")
+FALLBACK_PRICE = 0.45     # PLN/kWh - used only before any price is known
 LOW_PRICE = 0.25          # PLN/kWh - below this = "bardzo niskie"
 RETRY_DAYS = 3
 FETCH_ATTEMPTS = 2
@@ -106,25 +109,6 @@ def _parse_tge_hourly(html: str):
     return out
 
 
-def _demo_prices(delivery: date):
-    """Deterministic offline fallback so the app always has data."""
-    base = 0.38 + (delivery.day * 7) % 10 / 100.0
-    shape = [
-        0.55, 0.50, 0.45, 0.42, 0.40, 0.38, 0.40, 0.48,
-        0.65, 0.75, 0.80, 0.82, 0.85, 0.70, 0.72, 0.74,
-        0.90, 1.05, 1.10, 1.00, 0.90, 0.80, 0.70, 0.60,
-    ]
-    prices = {h: round(base * s, 4) for h, s in enumerate(shape)}
-    if delivery.day % 4 == 0:
-        prices[13] = round(base * 0.15, 4)
-        prices[14] = round(base * 0.10, 4)
-        prices[15] = round(base * 0.12, 4)
-    if delivery.day % 9 == 0:
-        prices[14] = -round(base * 0.12, 4)
-        prices[15] = -round(base * 0.08, 4)
-    return prices
-
-
 def _store_prices(db: Session, delivery: date, prices: dict, source: str):
     db.query(HourlyPrice).filter(HourlyPrice.trade_date == delivery).delete()
     for hour, pln in prices.items():
@@ -135,9 +119,9 @@ def _store_prices(db: Session, delivery: date, prices: dict, source: str):
 
 def _has_prices(db: Session, delivery: date) -> bool:
     count = db.query(func.count(HourlyPrice.id)).filter(
-        HourlyPrice.trade_date == delivery, HourlyPrice.source == "TGE RDN"
+        HourlyPrice.trade_date == delivery, HourlyPrice.source == PRICE_SOURCE
     ).scalar()
-    return count >= 24
+    return count >= 23  # 23 hours on the spring DST day
 
 
 def _local_today():
@@ -146,6 +130,8 @@ def _local_today():
 
 
 def ensure_prices(db: Session):
+    db.query(HourlyPrice).filter(HourlyPrice.source != PRICE_SOURCE).delete()
+    db.commit()
     today = _local_today()
     first_day = today - timedelta(days=RETRY_DAYS)
     delivery = first_day
@@ -154,13 +140,7 @@ def ensure_prices(db: Session):
         if not _has_prices(db, delivery):
             real = fetch_tge_day(delivery)
             if real:
-                _store_prices(db, delivery, real, "TGE RDN")
-            elif delivery >= today:
-                logger.warning(
-                    "energy_prices: TGE unavailable for %s; storing demo prices",
-                    delivery,
-                )
-                _store_prices(db, delivery, _demo_prices(delivery), "demo")
+                _store_prices(db, delivery, real, PRICE_SOURCE)
         delivery += timedelta(days=1)
 
 
@@ -219,13 +199,6 @@ def refresh_hourly_exports(db: Session):
     db.commit()
 
 
-def _avg_price(price_rows) -> float:
-    vals = [r.price_pln_per_kwh for r in price_rows if r.price_pln_per_kwh is not None]
-    if not vals:
-        return 0.45
-    return sum(vals) / len(vals)
-
-
 def refresh_sales_data(db: Session):
     """Background-safe refresh of cached prices and hourly exports."""
     with _refresh_lock:
@@ -247,33 +220,44 @@ def build_sales_snapshot(db: Session):
         return data
 
 
+def _prices_by_day(db: Session):
+    prices = {}
+    for p in db.query(HourlyPrice).filter(HourlyPrice.source == PRICE_SOURCE):
+        prices.setdefault(p.trade_date, {})[p.hour] = p.price_pln_per_kwh
+    return prices
+
+
+def _export_value_by_day(db: Session, prices_by_day):
+    """Export kWh and its value per day; negative prices are worth 0 (net-billing)."""
+    known = [price for day in prices_by_day.values() for price in day.values()]
+    avg = sum(known) / len(known) if known else FALLBACK_PRICE
+    totals = {}
+    for r in db.query(HourlyExport):
+        day = totals.setdefault(r.trade_date, {"kwh": 0.0, "pln": 0.0})
+        price = prices_by_day.get(r.trade_date, {}).get(r.hour, avg)
+        day["kwh"] += r.export_kwh
+        day["pln"] += r.export_kwh * max(0.0, price)
+    return totals
+
+
+def export_value_pln(db: Session, d_from: date, d_to: date) -> float:
+    totals = _export_value_by_day(db, _prices_by_day(db))
+    return round(sum(v["pln"] for d, v in totals.items() if d_from <= d <= d_to), 2)
+
+
+def _tariff_zones(day: date):
+    calculator = G12WCalculator()
+    return [calculator.get_tariff_zone(datetime(day.year, day.month, day.day, h)) for h in range(24)]
+
+
 def _build_snapshot_data(db: Session):
     """Read-only view from cache — fast, no network. Safe for the hot path."""
 
     today = _local_today()
 
-    price_rows = (db.query(HourlyPrice)
-                  .order_by(HourlyPrice.trade_date.asc(), HourlyPrice.hour.asc())
-                  .all())
-    prices_by_day = {}
-    sources = set()
-    for p in price_rows:
-        prices_by_day.setdefault(p.trade_date, {})[p.hour] = p.price_pln_per_kwh
-        sources.add(p.source)
-    source = "TGE RDN" if "TGE RDN" in sources else ("Demo (offline)" if "demo" in sources else "brak")
-    avg = _avg_price(price_rows)
-
-    export_rows = (db.query(HourlyExport)
-                   .order_by(HourlyExport.trade_date.asc(), HourlyExport.hour.asc())
-                   .all())
-    day_tot = {}
-    for r in export_rows:
-        d = day_tot.setdefault(r.trade_date, {"kwh": 0.0, "pln": 0.0})
-        price = prices_by_day.get(r.trade_date, {}).get(r.hour)
-        if price is None:
-            price = avg
-        d["kwh"] += r.export_kwh
-        d["pln"] += r.export_kwh * price
+    prices_by_day = _prices_by_day(db)
+    source = PRICE_SOURCE if prices_by_day else "brak"
+    day_tot = _export_value_by_day(db, prices_by_day)
 
     def period_from(start):
         kwh = pln = 0.0
@@ -344,6 +328,9 @@ def _build_snapshot_data(db: Session):
         "source": source,
         "generated_at": datetime.now(WARSAW).isoformat(timespec="seconds"),
         "prices": prices_out,
+        "tariff_zones": {
+            day.isoformat(): _tariff_zones(day) for day in (today, today + timedelta(days=1))
+        },
         "daily": daily,
         "today": period_from(today),
         "month": period_from(today.replace(day=1)),

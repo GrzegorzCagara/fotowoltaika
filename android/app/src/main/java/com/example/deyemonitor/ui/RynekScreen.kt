@@ -54,7 +54,12 @@ import com.example.deyemonitor.ui.theme.EnergyColors
 import com.example.deyemonitor.ui.theme.Solar
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.Month
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -72,14 +77,15 @@ val priceColor = { p: Double ->
 }
 
 fun negativePriceBanner(sales: EnergySalesResponse?): Double? {
-    val today = LocalDate.now().toString()
-    return sales?.alerts
-        ?.firstOrNull { it.negative && it.day == today }
-        ?.minPrice
+    val currentHour = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH"))
+    return sales?.prices
+        ?.firstOrNull { it.time.startsWith(currentHour) }
+        ?.pricePlnPerKwh
         ?.takeIf { it < 0 }
 }
 
-fun isT2Hour(day: LocalDate, h: Int): Boolean {
+fun isT2Hour(day: LocalDate, h: Int, zones: Map<String, List<String>>?): Boolean {
+    zones?.get(day.toString())?.getOrNull(h)?.let { return it == "T2" }
     val dow = day.dayOfWeek
     if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) return true
     if (h >= 22 || h < 6) return true
@@ -96,6 +102,7 @@ fun RynekScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}) {
     val daily by viewModel.dailyStats.collectAsState()
     val live by viewModel.liveStatus.collectAsState()
     val alerts by viewModel.alerts.collectAsState()
+    val connected by viewModel.connected.collectAsState()
 
     Column(
         modifier = Modifier
@@ -106,10 +113,10 @@ fun RynekScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}) {
     ) {
         ScreenHeader(
             title = "Rynek",
-            subtitle = "ceny godzinowe RCE",
+            subtitle = "ceny godzinowe TGE",
             alertCount = alerts.size,
             onAlerts = onAlerts,
-            live = true
+            freshness = freshnessOf(live, connected)
         )
 
         val negPrice = negativePriceBanner(sales)
@@ -117,8 +124,8 @@ fun RynekScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}) {
             FwBanner(
                 icon = Icons.Filled.Warning,
                 tint = EnergyColors.Warn,
-                title = "Cena RCE ujemna (−${f2(negPrice)} zł/kWh)",
-                message = "Eksport wstrzymany — nadwyżka idzie do baterii."
+                title = "Ujemna cena energii (${f2(negPrice)} zł/kWh)",
+                message = "Eksport w tej godzinie nic nie daje. Zużyj nadwyżkę lub ładuj baterię."
             )
         }
 
@@ -126,7 +133,7 @@ fun RynekScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}) {
             sales != null -> {
                 val s = sales!!
                 PriceCard(s)
-                PlanCard(forecast, live?.soc)
+                PlanCard(forecast, live?.soc, s.tariffZones)
                 ForecastCard(forecast, daily)
                 DepositCard(s)
             }
@@ -147,7 +154,12 @@ fun RynekScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}) {
 @Composable
 private fun PriceCard(s: EnergySalesResponse) {
     val prices = s.prices
-    if (prices.isEmpty()) return
+    if (prices.isEmpty()) {
+        FwCard(title = "Ceny godzinowe (zł/kWh)") {
+            Text("TGE nie udostępniła jeszcze cen.", fontSize = 13.sp, color = Solar.InkSoft)
+        }
+        return
+    }
     val todayStr = LocalDate.now().toString()
     val tomorrowStr = LocalDate.now().plusDays(1).toString()
     val available = prices.map { it.time.take(10) }.distinct()
@@ -206,7 +218,7 @@ private fun PriceCard(s: EnergySalesResponse) {
 
         PriceBarChart(hours.map { it?.pricePlnPerKwh })
 
-        TariffStrip(sel)
+        TariffStrip(sel, s.tariffZones)
         LegendRow()
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -253,9 +265,9 @@ private fun PriceStat(label: String, value: String, color: Color = Solar.Ink) {
 }
 
 @Composable
-private fun TariffStrip(day: String) {
+private fun TariffStrip(day: String, zones: Map<String, List<String>>?) {
     val date = runCatching { LocalDate.parse(day) }.getOrDefault(LocalDate.now())
-    val t2 = BooleanArray(24) { h -> isT2Hour(date, h) }
+    val t2 = BooleanArray(24) { h -> isT2Hour(date, h, zones) }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -413,14 +425,15 @@ private fun PriceBarChart(values: List<Double?>) {
         values.forEachIndexed { i, p ->
             if (p == null) return@forEachIndexed
             val x = padL + slot * i + (slot - barW) / 2f
+            val zeroY = yOf(0.0)
             val y = yOf(p)
-            val bH = (padT + plotH) - y
+            val bH = abs(zeroY - y)
             if (bH <= 0f) return@forEachIndexed
             drawRoundRect(
                 color = priceColor(p),
-                topLeft = Offset(x, min(y, padT + plotH - bH)),
+                topLeft = Offset(x, min(y, zeroY)),
                 size = Size(barW, bH),
-                cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                cornerRadius = CornerRadius(min(barW, bH) / 2f, min(barW, bH) / 2f)
             )
         }
 
@@ -438,50 +451,44 @@ private fun trimZ(v: Double): String =
 /* ==================== plan dnia ==================== */
 
 @Composable
-private fun PlanCard(forecast: ForecastResponse?, socPct: Double?) {
-    data class PlanRow(val time: String, val color: Color, val title: String, val text: String, val chip: String? = null, val hour: Int)
-
+private fun PlanCard(forecast: ForecastResponse?, socPct: Double?, zones: Map<String, List<String>>?) {
+    val today = LocalDate.now()
     val now = LocalTime.now().hour
-    val tomorrowKwh = tomorrowForecastKwh(forecast)
-    val sunny = forecast != null && tomorrowKwh >= 18.0
-    val full = (socPct ?: 0.0) >= 85.0
+    val t2 = (0..23).map { isT2Hour(today, it, zones) }
+    val tomorrowKwh = forecast?.takeIf { it.success }?.let { tomorrowForecastKwh(it) }
 
-    val rows = buildList {
-        when {
-            sunny -> add(PlanRow("23:00", EnergyColors.Solar, "Nie ładuj w nocy",
-                "Jutro słońce (~${f1c(tomorrowKwh)} kWh) — PV naładuje magazyn za darmo.", "PV jutro", 23))
-            full -> add(PlanRow("23:00", EnergyColors.Good, "Bateria pełna",
-                "Ładowanie z sieci zbędne (SOC ${socPct?.roundToInt() ?: "—"}%).", "SOC wysokie", 23))
-            else -> add(PlanRow("23:00", EnergyColors.Batt, "Doładuj baterię",
-                "Nocna T2 — tania energia z sieci; cel zbliżony do pełna.", "T2 · 0,68 zł", 23))
-        }
-        add(PlanRow("06:00", EnergyColors.Accent, "Odbiór z giełdy",
-            "Włącz prądożerne urządzenia przy tanim prądzie.", if (sunny) "PV wstaje" else "blisko 0 zł", 6))
-        add(PlanRow("08:00", EnergyColors.Solar, "Autokonsumpcja",
-            if (sunny) "Duża produkcja (${f1c(tomorrowKwh)} kWh) — zużywaj za dnia, nadwyżka do baterii i depozytu."
-            else "Dostosuj zużycie do prognozy PV — maksymalizuj autokonsumpcję.",
-            if (sunny) "PV ${f1c(tomorrowKwh)} kWh" else "PV rośnie", 8))
-        add(PlanRow("16:00", EnergyColors.Accent, "Rozładunek zasili dom",
-            "Bateria przejmuje wieczorne zapotrzebowanie.", "cel do 22:00", 16))
-        add(PlanRow("21:00", EnergyColors.Warn, "Wyłącz prądożerne",
-            "Ogranicz zużycie, dopóki nie wróci tania strefa.", "T1 · 1,29 zł", 21))
-    }
-
-    FwCard(
-        title = "Plan dnia",
-        aside = {
-            FwPill(if (sunny) "jutro ${f1c(tomorrowKwh)} kWh" else "dzisiaj", Solar.InkSoft, Solar.Card3)
-        }
-    ) {
-        rows.forEach { r ->
-            val done = now > r.hour
-            val active = now == r.hour
+    FwCard(title = "Plan dnia", aside = { FwPill("G12W", Solar.InkSoft, Solar.Card3) }) {
+        tariffBlocks(t2).forEach { (from, to) ->
             PlanItem(
-                time = r.time, color = r.color, title = r.title, text = r.text, chip = r.chip,
-                done = done, now = active
+                time = "%02d:00".format(from),
+                color = if (t2[from]) EnergyColors.T2 else EnergyColors.T1,
+                title = if (t2[from]) "Tania strefa T2" else "Droga strefa T1",
+                text = if (t2[from]) "Do %02d:00. Dobry czas na pralkę, zmywarkę i ładowanie.".format(to)
+                else "Do %02d:00. Korzystaj z PV i baterii, unikaj poboru z sieci.".format(to),
+                chip = if (t2[from]) "T2 · 0,68 zł" else "T1 · 1,29 zł",
+                done = now >= to,
+                now = now in from until to
             )
         }
+        Text(
+            chargeAdvice(tomorrowKwh, socPct),
+            fontSize = 12.5.sp,
+            color = Solar.InkSoft,
+            lineHeight = 17.sp
+        )
     }
+}
+
+private fun tariffBlocks(t2: List<Boolean>): List<Pair<Int, Int>> {
+    val starts = t2.indices.filter { it == 0 || t2[it] != t2[it - 1] }
+    return starts.zip(starts.drop(1) + t2.size)
+}
+
+private fun chargeAdvice(tomorrowKwh: Double?, socPct: Double?): String = when {
+    tomorrowKwh == null -> "Brak prognozy na jutro."
+    tomorrowKwh >= 18.0 -> "Jutro ok. ${f1c(tomorrowKwh)} kWh z PV. Nie musisz ładować baterii w nocy."
+    (socPct ?: 0.0) >= 85.0 -> "Jutro ok. ${f1c(tomorrowKwh)} kWh z PV, ale bateria jest prawie pełna."
+    else -> "Jutro tylko ok. ${f1c(tomorrowKwh)} kWh z PV. Rozważ ładowanie baterii w nocnej T2."
 }
 
 private fun tomorrowForecastKwh(fc: ForecastResponse?): Double {
@@ -759,6 +766,9 @@ private fun PvForecastLine(items: List<ForecastItem>, nowHour: Int) {
     }
 }
 
+private fun monthName(month: Month): String =
+    month.getDisplayName(TextStyle.FULL_STANDALONE, Locale("pl")).replaceFirstChar { it.uppercase() }
+
 /* ==================== depozyt ==================== */
 
 @Composable
@@ -782,7 +792,7 @@ private fun DepositCard(s: EnergySalesResponse) {
         }
         DepositChart(s.daily.takeLast(14))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            DepositCell("Wrzesień", f2(s.month.pln) + " zł", Modifier.weight(1f))
+            DepositCell(monthName(LocalDate.now().month), f2(s.month.pln) + " zł", Modifier.weight(1f))
             DepositCell("Saldo (rok)", f2(s.year.pln) + " zł", Modifier.weight(1f))
             DepositCell("Eksport dziś", f1(s.today.kwh) + " kWh", Modifier.weight(1f))
         }

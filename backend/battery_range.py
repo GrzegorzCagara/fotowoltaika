@@ -8,13 +8,26 @@ from energy_flow import ETA_CH
 # the nominal ~6 kW charge limit instead of assuming unlimited power.
 MAX_CHARGE_POWER_W = 6000.0
 
+RATE_WINDOW_MIN = 10
+
+
+def recent_battery_rate_w(records, latest):
+    """Mean |battery power| of the newest samples flowing in the current direction."""
+    window_start = latest.timestamp - timedelta(minutes=RATE_WINDOW_MIN)
+    powers = []
+    for r in sorted(records, key=lambda x: x.timestamp, reverse=True):
+        if r.timestamp < window_start or r.battery_power * latest.battery_power <= 0:
+            break
+        powers.append(abs(r.battery_power))
+    return sum(powers) / len(powers) if powers else abs(latest.battery_power)
+
 
 class BatteryRangeCalculator:
     def __init__(self, battery_capacity_kwh: float = 16.0, reserve_soc: float = 20.0,
                  max_charge_power_w: float = MAX_CHARGE_POWER_W,
                  charge_efficiency: float = ETA_CH):
         self.battery_capacity_kwh = battery_capacity_kwh
-        self.reserve_soc = reserve_soc  # Minimum SOC reserve % (20%, battery doesn't discharge below 20%)
+        self.reserve_soc = reserve_soc
         self.max_charge_power_w = max_charge_power_w
         self.charge_efficiency = charge_efficiency
 
@@ -32,7 +45,7 @@ class BatteryRangeCalculator:
                 "net_power_w": 500.0,
                 "status": "Discharging",
                 "estimated_hours_left": 6.0,
-                "estimated_range_formatted": "6.0 godz. do rezerwy (20%)",
+                "estimated_range_formatted": f"6.0 godz. do rezerwy ({self.reserve_soc:g}%)",
                 "average_load_1h_w": 500.0,
                 "reserve_soc": self.reserve_soc,
                 "solar_hours_to_full": 0.0,
@@ -74,24 +87,22 @@ class BatteryRangeCalculator:
         else:
             solar_hours_to_full = 0.0
 
-        # Determine status and estimate time to 20% reserve (discharging) or 100% (charging)
+        reserve_label = f"{self.reserve_soc:g}%"
+        # Determine status and estimate time to the reserve (discharging) or 100% (charging)
         if battery_power > 50.0:  # Discharging
             status = "Discharging"
-            # Time to reserve depends on the actual battery discharge rate, not
-            # on house load (PV may be covering part of the load at the same time).
-            discharge_rate = avg_batt if avg_batt > 0 else battery_power
-            load_rate = max(100.0, discharge_rate)
+            load_rate = max(100.0, recent_battery_rate_w(recent_records, latest))
             hours_left = usable_soc_kwh / (load_rate / 1000.0)
             if hours_left > 48.0:
-                range_str = "> 48 godz. do rezerwy (20%)"
+                range_str = f"> 48 godz. do rezerwy ({reserve_label})"
             elif hours_left < 1.0:
                 mins = int(hours_left * 60)
-                range_str = f"{max(1, mins)} min. do rezerwy (20%)"
+                range_str = f"{max(1, mins)} min. do rezerwy ({reserve_label})"
             else:
-                range_str = f"{round(hours_left, 1)} godz. do rezerwy (20%)"
+                range_str = f"{round(hours_left, 1)} godz. do rezerwy ({reserve_label})"
         elif battery_power < -50.0:  # Charging
             status = "Charging"
-            charge_rate = abs(battery_power)
+            charge_rate = max(100.0, recent_battery_rate_w(recent_records, latest))
             hours_to_full = missing_kwh / (charge_rate / 1000.0)
             if hours_to_full > 48.0:
                 range_str = "> 48 godz. do 100%"

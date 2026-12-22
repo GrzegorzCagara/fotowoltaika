@@ -7,7 +7,7 @@ available and falls back to the built-in Helvetica otherwise.
 import io
 import logging
 import os
-from datetime import date, datetime
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 WARSAW = ZoneInfo("Europe/Warsaw")
@@ -146,35 +146,11 @@ def _kv_table(pairs):
     return t
 
 
-def _pick_sales_bucket(sales, d_from, d_to=None):
-    """Match an energy-sales snapshot bucket to the report range, or None.
-
-    Accepts date objects (or ISO strings) and compares like for like. When
-    d_to is supplied, only ranges ending at the local today can match a
-    snapshot bucket (snapshots always end at today); arbitrary historical
-    ranges must not show today's/month's figures.
-    """
-    if not sales:
-        return None
-    if isinstance(d_from, str):
-        d_from = date.fromisoformat(d_from)
-    if isinstance(d_to, str):
-        d_to = date.fromisoformat(d_to)
-    today = datetime.now(WARSAW).date()
-    if d_to is not None and d_to != today:
-        return None
-    if d_from == today:
-        return sales.get("today")
-    if d_from == today.replace(day=1):
-        return sales.get("month")
-    if d_from == today.replace(month=1, day=1):
-        return sales.get("year")
-    if d_from == date.min:
-        return sales.get("total")
-    return None
+def _percent(value):
+    return "za mało danych" if value is None else f"{value:.1f} %"
 
 
-def build_report_pdf(summary: dict, sales: dict | None = None, period_label: str | None = None) -> bytes:
+def build_report_pdf(summary: dict, period_label: str | None = None) -> bytes:
     _register_fonts()
     st = _styles()
 
@@ -208,13 +184,15 @@ def build_report_pdf(summary: dict, sales: dict | None = None, period_label: str
     story.append(Spacer(1, 2.5 * mm))
     eff_from = summary.get("battery_efficiency_from")
     eff_to = summary.get("battery_efficiency_to")
-    eff_value = f"{summary['battery_efficiency_pct']:.1f} %"
+    dc_value = _percent(summary["battery_dc_efficiency_pct"])
+    eff_value = _percent(summary["battery_efficiency_pct"])
     if eff_from and eff_to and (eff_from, eff_to) != (summary["from"], summary["to"]):
-        eff_value += f" (okres min. 7 dni: {eff_from} – {eff_to})"
+        dc_value += f" ({eff_from} – {eff_to})"
     story.append(_kv_table([
         ("Ładowanie (DC)", f"{summary['battery_charge_kwh']:.1f} kWh"),
         ("Rozładowanie (DC)", f"{summary['battery_discharge_kwh']:.1f} kWh"),
-        ("Sprawność AC–AC", eff_value),
+        ("Sprawność DC (pomiar)", dc_value),
+        ("Sprawność AC–AC (szacunek)", eff_value),
         ("Straty magazynu", f"{summary['battery_losses_kwh']:.1f} kWh"),
         ("Z sieci do magazynu", f"{summary.get('grid_battery_charge_kwh', 0.0):.1f} kWh"),
         ("Z magazynu do domu", f"{summary.get('battery_from_grid_kwh', 0.0):.1f} kWh"),
@@ -229,22 +207,16 @@ def build_report_pdf(summary: dict, sales: dict | None = None, period_label: str
         ("Import T2 (poza szczytem)", f"{summary['grid_import_t2_kwh']:.1f} kWh"),
         ("Koszt wg G12W", f"{summary['cost_g12w_pln']:.2f} zł"),
         ("Gdyby G11", f"{summary['cost_g11_pln']:.2f} zł"),
-        ("Oszczędności w okresie", f"{summary['period_savings_pln']:.2f} zł"),
+        ("Oszczędności względem domu bez PV (G11)", f"{summary['period_savings_pln']:.2f} zł"),
     ]))
 
-    bucket = _pick_sales_bucket(
-        sales,
-        date.fromisoformat(summary["from"]),
-        date.fromisoformat(summary["to"]),
-    )
-    if bucket is not None:
-        story.append(Spacer(1, 6 * mm))
-        story.append(Paragraph("Depozyt prosumencki (RCE)", st["sec"]))
-        story.append(Spacer(1, 2.5 * mm))
-        story.append(_kv_table([
-            ("Eksport w okresie", f"{bucket['kwh']:.1f} kWh"),
-            ("Wartość wg RCE", f"{bucket['pln']:.2f} zł"),
-        ]))
+    story.append(Spacer(1, 6 * mm))
+    story.append(Paragraph("Depozyt prosumencki", st["sec"]))
+    story.append(Spacer(1, 2.5 * mm))
+    story.append(_kv_table([
+        ("Eksport w okresie", f"{grid_exp:.1f} kWh"),
+        ("Wartość wg cen TGE", f"{summary['export_value_pln']:.2f} zł"),
+    ]))
 
     story.append(Spacer(1, 6 * mm))
     story.append(Paragraph(

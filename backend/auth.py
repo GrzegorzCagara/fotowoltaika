@@ -1,4 +1,3 @@
-import logging
 import os
 import secrets
 from pathlib import Path
@@ -6,7 +5,6 @@ from pathlib import Path
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-logger = logging.getLogger("DeyeMonitor")
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
@@ -29,11 +27,7 @@ def _load_token() -> str:
 
 API_TOKEN = _load_token()
 if not API_TOKEN:
-    API_TOKEN = "dev-only-change-me"
-    logger.warning(
-        "API_TOKEN not set (env or .env) — using insecure default token "
-        "dev-only-change-me. Set API_TOKEN in production!"
-    )
+    raise RuntimeError("API_TOKEN is not set. Define it in the environment or in backend/.env.")
 
 
 def verify_api_token(

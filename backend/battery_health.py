@@ -38,7 +38,9 @@ class BatteryHealthTracker:
     def stress_factor(self, temp_c, power_kw, is_charging):
         """k_stress for a single sample; penalizes cold/hot cells and high C-rate."""
         k_temp = 1.0
-        if is_charging and temp_c < self.charge_cold_c:
+        if temp_c is None:
+            pass
+        elif is_charging and temp_c < self.charge_cold_c:
             k_temp = 2.0
         elif temp_c < 15.0:
             k_temp = 1.2
@@ -54,6 +56,17 @@ class BatteryHealthTracker:
     def soh_for(self, weighted_discharge_kwh):
         weighted_cycles = weighted_discharge_kwh / self.capacity_kwh if self.capacity_kwh else 0.0
         return max(0.0, 100.0 - weighted_cycles * self.degradation_per_cycle())
+
+
+def _stress_weighted_kwh(tracker, power_w, temp_c, seconds):
+    """Wear-equivalent energy of a sample.
+
+    Cycles are counted on discharge; charging adds only the stress excess, so
+    cold charging costs wear without counting a cycle twice.
+    """
+    energy_kwh = abs(power_w) * seconds / 3600000.0
+    k_stress = tracker.stress_factor(temp_c, power_w / 1000.0, is_charging=power_w < 0.0)
+    return energy_kwh * k_stress if power_w > 0.0 else energy_kwh * (k_stress - 1.0)
 
 
 def _get_or_create_day(session, day):
@@ -94,11 +107,10 @@ def track_sample(session, tracker, dt, power_w, temp_c, elapsed_seconds, commit=
     minutes = seconds / 60.0
     kw = power_w / 1000.0
 
+    h.weighted_discharge_kwh += _stress_weighted_kwh(tracker, power_w, temp_c, seconds)
     if power_w > 0.0:  # discharging (positive = discharge on DC terminals)
-        energy_kwh = (power_w * seconds) / 3600000.0
-        h.discharge_kwh += energy_kwh
-        h.weighted_discharge_kwh += energy_kwh * tracker.stress_factor(temp_c, kw, is_charging=False)
-    elif power_w < 0.0 and temp_c < tracker.charge_cold_c:
+        h.discharge_kwh += (power_w * seconds) / 3600000.0
+    elif power_w < 0.0 and temp_c is not None and temp_c < tracker.charge_cold_c:
         h.minutes_charge_cold += minutes
 
     if temp_c is not None:
@@ -193,10 +205,9 @@ def backfill_battery_health(session, tracker, log=print):
                 kw = power / 1000.0
                 b = bucket
 
+                b.weighted_kwh += _stress_weighted_kwh(tracker, power, temp, seconds)
                 if power > 0.0:
-                    energy_kwh = (power * seconds) / 3600000.0
-                    b.discharge_kwh += energy_kwh
-                    b.weighted_kwh += energy_kwh * tracker.stress_factor(temp, kw, is_charging=False)
+                    b.discharge_kwh += (power * seconds) / 3600000.0
                 elif power < 0.0 and temp < tracker.charge_cold_c:
                     b.min_cold += minutes
 

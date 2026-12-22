@@ -6,6 +6,10 @@ ETA_DIS = 0.92
 # the AC-side house balance consistent with the battery AC conversion.
 ETA_PV = 0.97
 
+# Below one full battery capacity of charge, a 1% SOC step moves the result by
+# several points, so no efficiency is reported.
+MIN_EFFICIENCY_CHARGE_KWH = BATTERY_CAPACITY_KWH
+
 # grid_battery_charge_* / battery_from_grid_* come from a heuristic energy-flow
 # model (power snapshots + SOC pool), not from a dedicated meter counter.
 ENERGY_FLOW_ESTIMATE_NOTE = (
@@ -33,7 +37,9 @@ def battery_period_metrics(records, soc_start=None, soc_end=None,
 
     DC losses follow the stock-flow balance:
         losses_dc = E_charge_dc - E_discharge_dc - delta_soc_kwh
-    and the AC-to-AC efficiency rebuilds both AC sides via ETA_CH / ETA_DIS:
+    The measured figure is the DC efficiency:
+        eta_dc = (E_discharge_dc + delta_soc_kwh) / E_charge_dc
+    The AC-to-AC efficiency is an estimate (at most ETA_CH * ETA_DIS): it rebuilds both AC sides via ETA_CH / ETA_DIS:
         eta = (E_discharge_dc * ETA_DIS + delta_soc_kwh * ETA_DIS)
               / (E_charge_dc / ETA_CH)
 
@@ -54,14 +60,15 @@ def battery_period_metrics(records, soc_start=None, soc_end=None,
         delta_soc_kwh = None
         losses_dc = e_in_dc - e_out_dc
 
-    if e_in_dc > 0:
+    dc_eff = None
+    eff = None
+    if e_in_dc >= MIN_EFFICIENCY_CHARGE_KWH:
+        dc_eff = round((e_out_dc + (delta_soc_kwh or 0.0)) / e_in_dc * 100.0, 1)
         e_in_ac = e_in_dc / ETA_CH
         e_out_ac = e_out_dc * ETA_DIS
         if soc_corrected:
             e_out_ac += delta_soc_kwh * ETA_DIS
-        eff = (e_out_ac / e_in_ac) * 100.0
-    else:
-        eff = 0.0
+        eff = round((e_out_ac / e_in_ac) * 100.0, 1)
 
     return {
         "battery_charge_kwh": e_in_dc,
@@ -69,7 +76,8 @@ def battery_period_metrics(records, soc_start=None, soc_end=None,
         "battery_delta_soc_kwh": round(delta_soc_kwh, 2) if delta_soc_kwh is not None else None,
         "battery_losses_kwh": round(max(0.0, losses_dc), 2),
         # Not clamped: values outside 0-100% expose measurement/SOC gaps instead of hiding them.
-        "battery_efficiency_pct": round(eff, 1),
+        "battery_efficiency_pct": eff,
+        "battery_dc_efficiency_pct": dc_eff,
         "battery_soc_corrected": soc_corrected,
     }
 
