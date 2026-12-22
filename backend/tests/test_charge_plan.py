@@ -80,8 +80,8 @@ def test_targets_always_stay_within_limits(load, pv, soc, start_hour):
 def test_simulation_balances_energy():
     hour = HourForecast(WORKDAY_NIGHT, "T2", 1.0, 0.0)
     charged = simulate_hour(hour, 3.2, CHARGE, 100, SETTINGS)
-    assert charged.battery_kwh == pytest.approx(8.2)
-    assert charged.import_kwh == pytest.approx(1.0 + 5.0 / 0.96)
+    assert charged.battery_kwh == pytest.approx(3.2 + 4.864)
+    assert charged.import_kwh == pytest.approx(1.0 + 4.864 / 0.96)
     used = simulate_hour(hour, 8.0, USE, 20, SETTINGS)
     assert used.import_kwh == 0
     assert used.battery_kwh == pytest.approx(8.0 - 1.0 / 0.92)
@@ -102,3 +102,11 @@ def test_sunny_weekend_runs_on_the_battery():
 
 def test_winter_night_does_not_drain_the_battery_into_the_car():
     assert plan(WORKDAY_NIGHT, 100, load=3.0)[0].mode == HOLD
+
+
+def test_strong_sun_charges_gently_and_exports_the_rest():
+    noon = HourForecast(datetime(2026, 7, 7, 12), "T1", 0.5, 12.0)
+    result = simulate_hour(noon, 4.0, USE, 20, SETTINGS)
+    charged_kwh = result.battery_kwh - 4.0
+    assert charged_kwh * 1000 / 51.2 == pytest.approx(95)
+    assert result.export_kwh == pytest.approx(12.0 * 0.97 - 0.5 - charged_kwh / 0.96)

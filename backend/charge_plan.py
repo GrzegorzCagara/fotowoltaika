@@ -9,13 +9,19 @@ HOLD = "hold"
 USE = "use"
 
 
+NOMINAL_VOLTAGE = 51.2
+# Deye SE-F16-A, recommended for regular operation (absolute limits: 160 A / 230 A).
+RECOMMENDED_CHARGE_A = 95
+RECOMMENDED_DISCHARGE_A = 157
+
+
 @dataclass(frozen=True)
 class PlannerSettings:
     capacity_kwh: float = 16.0
     reserve_soc: float = 20.0
     max_soc: float = 100.0
-    grid_charge_kw: float = 5.0
-    battery_max_kw: float = 7.5
+    max_charge_kw: float = RECOMMENDED_CHARGE_A * NOMINAL_VOLTAGE / 1000.0
+    max_discharge_kw: float = RECOMMENDED_DISCHARGE_A * NOMINAL_VOLTAGE / 1000.0
 
     def kwh(self, soc):
         return self.capacity_kwh * soc / 100.0
@@ -69,17 +75,17 @@ def natural_battery_change(hour, settings):
     """DC energy the battery gains (+) or gives (-) when it covers the house."""
     surplus_ac = hour.pv_kwh * ETA_PV - hour.load_kwh
     change = surplus_ac * ETA_CH if surplus_ac > 0 else surplus_ac / ETA_DIS
-    return max(-settings.battery_max_kw, min(settings.battery_max_kw, change))
+    return max(-settings.max_discharge_kw, min(settings.max_charge_kw, change))
 
 
-def required_energy(hours, settings, grid_charge_kw):
+def required_energy(hours, settings, use_grid=True):
     """Energy needed at the start of each hour (and after the last one)."""
     reserve, full = settings.kwh(settings.reserve_soc), settings.kwh(settings.max_soc)
     needed = [reserve]
     for hour in reversed(hours):
         change = natural_battery_change(hour, settings)
         if hour.zone == "T2":
-            change = min(settings.battery_max_kw, max(change, 0.0) + grid_charge_kw)
+            change = settings.max_charge_kw if use_grid else max(change, 0.0)
         needed.append(min(full, max(reserve, needed[-1] - change)))
     return needed[::-1]
 
@@ -90,7 +96,7 @@ def simulate_hour(hour, battery_kwh, mode, target_soc, settings):
     if change < 0:
         change = max(change, min(0.0, target - battery_kwh))
     if mode == CHARGE and battery_kwh + change < target:
-        change = min(target - battery_kwh, max(change, 0.0) + settings.grid_charge_kw, settings.battery_max_kw)
+        change = min(target - battery_kwh, settings.max_charge_kw)
     change = min(change, full - battery_kwh)
     battery_ac = change / ETA_CH if change > 0 else change * ETA_DIS
     grid = hour.load_kwh - hour.pv_kwh * ETA_PV + battery_ac
@@ -108,8 +114,8 @@ def _decide(slot, battery_kwh, required_kwh, required_without_grid_kwh, settings
 
 
 def build_plan(hours, soc, settings, slot_count=None):
-    needed = required_energy(hours, settings, settings.grid_charge_kw)
-    needed_without_grid = required_energy(hours, settings, 0.0)
+    needed = required_energy(hours, settings)
+    needed_without_grid = required_energy(hours, settings, use_grid=False)
     battery = settings.kwh(soc)
     slots, position = [], 0
     for slot in split_into_slots(hours)[:slot_count]:

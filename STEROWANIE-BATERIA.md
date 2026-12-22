@@ -22,6 +22,19 @@ Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w 
 - Koszt praktycznie taki sam jak przy zwykłej autokonsumpcji (różnica ok. 2 zł).
 - Kwiecień: ok. 9 zł drożej od autokonsumpcji przez 40% zapasu zużycia.
 
+## Ochrona baterii
+- Limit 95 A ładowania i 157 A rozładowania: zalecenie Deye dla SE-F16-A (maksimum 160 A / 230 A).
+  Do potwierdzenia: model z tabliczki baterii i jego karta katalogowa.
+- Falownik ma dziś ustawione 150 A. Najwyższe zmierzone ładowanie: 8,7 kW.
+- Koszt limitu w symulacji: praktycznie zero, latem i zimą.
+- Eksport zatrzymuje się na ok. 6 kW (rejestr 143 = 6000). Przy pełnej baterii i mocnym słońcu
+  reszta produkcji przepada. Przed zmianą sprawdzić warunki przyłączenia.
+- Do zrobienia przy sterowaniu:
+  - prąd ładowania ze słońca dobrany tak, żeby bateria kończyła ładowanie po południu, a nie rano,
+  - nocą 40 A, jeśli wystarczy czasu,
+  - latem niższy górny limit (80% kosztuje ok. 34 zł za czerwiec–sierpień, 90% ok. 13 zł)
+    i co jakiś czas pełne ładowanie do wyrównania ogniw.
+
 ## Etapy
 1. **Na sucho (gotowe).** `backend/charge_shadow.py` tylko czyta dane. Tabela `shadow_hours` porównuje plan z rzeczywistością.
 2. **Próba zapisu.** Jedna wartość, odczyt kontrolny, powrót do poprzedniej.
@@ -31,7 +44,7 @@ Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w 
 ## Zasady zapisu (etapy 2–4)
 - Plan trafia do 6 przedziałów falownika, więc awaria serwera nie zatrzymuje pracy.
 - Zapis tylko przy zmianie, z odczytem kontrolnym i sztywnymi limitami.
-- Ładowanie z sieci do 5 kW. Przyłącze ma 14 kW.
+- Ładowanie baterii najwyżej 95 A (ok. 4,9 kW), ze słońca i z sieci razem. Przyłącze ma 14 kW.
 - Osobny token do sterowania.
 - Kopia ustawień falownika przed pierwszym zapisem.
 
