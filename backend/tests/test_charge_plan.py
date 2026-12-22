@@ -85,3 +85,20 @@ def test_simulation_balances_energy():
     used = simulate_hour(hour, 8.0, USE, 20, SETTINGS)
     assert used.import_kwh == 0
     assert used.battery_kwh == pytest.approx(8.0 - 1.0 / 0.92)
+
+
+def test_summer_night_runs_on_the_battery_without_buying():
+    night = plan(SUMMER_NIGHT, 80, load=0.4, pv=SUNNY)[0]
+    assert (night.mode, night.end.hour) == (USE, 6)
+    assert night.target_soc < night.expected_end_soc < 80
+
+
+def test_sunny_weekend_runs_on_the_battery():
+    saturday = plan(datetime(2026, 7, 11, 0), 70, load=0.4, pv=SUNNY)
+    assert {s.zone for s in saturday} == {"T2"}
+    assert CHARGE not in {s.mode for s in saturday}
+    assert saturday[0].mode == USE
+
+
+def test_winter_night_does_not_drain_the_battery_into_the_car():
+    assert plan(WORKDAY_NIGHT, 100, load=3.0)[0].mode == HOLD

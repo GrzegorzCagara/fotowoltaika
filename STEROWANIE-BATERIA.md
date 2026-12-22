@@ -7,7 +7,8 @@ Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w 
 - Produkcja: prognoza Open-Meteo dla obu połaci.
 - Przed każdym blokiem T1 ładuje tyle, ile zabraknie do jego końca, z rezerwą 20%.
 - Gdy okno 13–15 nie wystarczy na wieczór, więcej ładuje już w nocy.
-- W T2 trzyma baterię. Rozładowuje ją tylko, żeby zrobić miejsce na nadwyżkę PV.
+- W T2 zużywa z baterii tyle, ile słońce odda przed następnym drogim blokiem. Resztę trzyma.
+  Latem dom działa więc nocą na baterii, a zimą nocne ładowanie auta jej nie opróżnia.
 - Weekendy i święta: bez ładowania aż do nocy przed dniem roboczym.
 - Plan jest liczony od nowa co 15 minut z aktualnej prognozy i stanu baterii.
 
@@ -15,6 +16,11 @@ Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w 
 - Zakup w T1: 68 zamiast 291 kWh, taniej o ok. 112 zł (w tym grudzień ok. 47 zł).
 - Przy ładowaniu 2 kW zamiast 5 kW grudzień dałby ok. 35 zł.
 - To symulacja godzinowa. Prognoza pogody z archiwum może być lepsza niż ta znana dzień wcześniej.
+
+## Sprawdzenie na lato (pogoda III–VIII 2026, zużycie z września)
+- Czerwiec–sierpień: 0 kWh ładowania baterii z sieci, 14 kWh pobrane nocami przez 3 miesiące.
+- Koszt praktycznie taki sam jak przy zwykłej autokonsumpcji (różnica ok. 2 zł).
+- Kwiecień: ok. 9 zł drożej od autokonsumpcji przez 40% zapasu zużycia.
 
 ## Etapy
 1. **Na sucho (gotowe).** `backend/charge_shadow.py` tylko czyta dane. Tabela `shadow_hours` porównuje plan z rzeczywistością.
