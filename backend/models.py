@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Column, DateTime, Float, Integer, String, Date
+from sqlalchemy import Boolean, Column, DateTime, Float, Integer, String, Date, Text
 from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
@@ -61,6 +61,34 @@ class HourlyExport(Base):
     trade_date = Column(Date, index=True)
     hour = Column(Integer)
     export_kwh = Column(Float, default=0.0)
+
+
+class ControlState(Base):
+    """Single row (id 1) with the state of inverter control."""
+    __tablename__ = "control_state"
+
+    id = Column(Integer, primary_key=True)
+    mode = Column(String(10), default="off")
+    probed_at = Column(DateTime, nullable=True)
+    original = Column(Text, nullable=True)      # settings found before the first write (JSON)
+    written = Column(Text, nullable=True)       # settings we expect in the inverter (JSON)
+    written_at = Column(DateTime, nullable=True)
+    override_action = Column(String(10), nullable=True)
+    override_until = Column(DateTime, nullable=True)
+    grid_limit_until = Column(DateTime, nullable=True)
+    external_changes = Column(Integer, default=0)
+    external_change_at = Column(DateTime, nullable=True)
+    error = Column(Text, nullable=True)
+    error_since = Column(DateTime, nullable=True)
+
+
+class ControlWrite(Base):
+    __tablename__ = "control_writes"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    timestamp = Column(DateTime, index=True)
+    settings = Column(Text)
+    confirmed = Column(Boolean)
 
 
 class ShadowHour(Base):
