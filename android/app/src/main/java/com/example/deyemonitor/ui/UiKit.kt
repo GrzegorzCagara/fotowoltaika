@@ -12,7 +12,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import java.time.LocalDate
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,7 +52,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -647,65 +645,6 @@ fun MeterRow(
     }
 }
 
-/* ==================== plan dnia ==================== */
-
-@Composable
-fun PlanItem(
-    time: String,
-    color: Color,
-    title: String,
-    text: String,
-    chip: String? = null,
-    done: Boolean = false,
-    now: Boolean = false,
-    modifier: Modifier = Modifier
-) {
-    val opacity = if (done) 0.45f else 1f
-    Row(
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .graphicsLayer { alpha = opacity }
-            .then(
-                if (now)
-                    Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.035f))
-                        .padding(horizontal = 10.dp, vertical = 10.dp)
-                else Modifier.padding(vertical = 6.dp)
-            )
-    ) {
-        Text(
-            time,
-            fontSize = 12.sp,
-            color = Solar.Faint,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.width(52.dp),
-            lineHeight = 15.sp
-        )
-        Box(modifier = Modifier.width(14.dp), contentAlignment = Alignment.TopCenter) {
-            Box(
-                Modifier
-                    .padding(top = 3.dp)
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .border(2.dp, color, CircleShape)
-                    .background(if (now) color else Color.Transparent)
-            )
-        }
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Solar.Ink)
-                if (chip != null) {
-                    FwPill(chip, EnergyColors.Accent, EnergyColors.Accent.copy(alpha = 0.14f))
-                }
-            }
-            Text(text, fontSize = 12.5.sp, color = Solar.InkSoft, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp))
-        }
-    }
-}
-
 /* ==================== seria pasków / sparkline ==================== */
 
 @Composable
@@ -860,14 +799,6 @@ fun FwStatRow(
         }
         Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = valueColor)
     }
-}
-
-/* ==================== taryfy G12W ==================== */
-
-/** Popołudniowe okno T2 jest sezonowe: lato (IV–IX) 15–17, zima (X–III) 13–15. */
-fun t2Legend(day: LocalDate): String {
-    val afternoon = if (day.monthValue in 4..9) "popołudnie 15–17" else "popołudnie 13–15"
-    return "T2 noc 22–06 · $afternoon"
 }
 
 @Composable

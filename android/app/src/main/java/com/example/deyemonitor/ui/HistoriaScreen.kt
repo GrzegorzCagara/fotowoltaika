@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -24,7 +23,6 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
@@ -46,7 +44,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -185,15 +182,18 @@ fun HistoriaScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}) {
         summary?.let { s ->
             val house = s.houseConsumptionKwh
 
+            SectionTitle("Energia")
             ProdukcjaCard(s.pvKwh, strings)
             if (house > 0.001) SkadDomCard(s)
             WskaznikiCard(s, ranges[selIdx].label)
 
             val selPeriod = s.exportValuePln?.let { SalesPeriod(kwh = s.gridExportKwh, pln = it) }
-            PieniadzeCard(s)
+            SectionTitle("Pieniądze")
+            BillCard(s)
             DepositCard(selPeriod, sales, ranges[selIdx].label, ranges[selIdx].from, ranges[selIdx].to)
         }
 
+        SectionTitle("Wykresy dnia i roku")
         ZuzycieGodzinoweCard(
             data = hourlyPower,
             day = chartDay,
@@ -848,21 +848,10 @@ private fun SkadDomCard(s: com.example.deyemonitor.data.SummaryStats) {
             total = house
         )
         Spacer(Modifier.height(6.dp))
-        LegendRowWire("Słońce", sun, pctOf(sun, house), EnergyColors.Solar)
-        LegendRowWire("Bateria z PV", battFromPv, pctOf(battFromPv, house), EnergyColors.Batt)
-        LegendRowWire("Magazyn z sieci", battFromGrid, pctOf(battFromGrid, house), EnergyColors.West)
-        LegendRowWire("Sieć bezpośrednio", grid, pctOf(grid, house), EnergyColors.Grid)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "Z PV w domu łącznie ${f1(sun + battFromPv)} kWh z ${f1(s.pvKwh)} kWh produkcji.",
-            fontSize = 11.sp,
-            color = Solar.InkSoft
-        )
-        Text(
-            "Słońce = PV zużyte wprost; reszta produkcji to bateria/eksport. % po prawej to udział w zużyciu domu.",
-            fontSize = 10.5.sp,
-            color = Solar.Faint
-        )
+        LegendRowWire("Prosto ze słońca", sun, pctOf(sun, house), EnergyColors.Solar)
+        LegendRowWire("Z baterii (ze słońca)", battFromPv, pctOf(battFromPv, house), EnergyColors.Batt)
+        LegendRowWire("Z baterii (z sieci)", battFromGrid, pctOf(battFromGrid, house), EnergyColors.West)
+        LegendRowWire("Prosto z sieci", grid, pctOf(grid, house), EnergyColors.Grid)
     }
 }
 
@@ -910,31 +899,19 @@ private fun WskaznikiCard(s: com.example.deyemonitor.data.SummaryStats, periodLa
     val autoCons = if (s.pvKwh > 0) ((s.pvKwh - s.gridExportKwh) / s.pvKwh * 100.0).coerceIn(0.0, 100.0) else 0.0
 
     FwCard(
-        title = "Wskaźniki",
+        title = "Dom i bateria",
         aside = { FwPill(periodLabel.lowercase(), Solar.InkSoft, Solar.Card3) }
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            GaugeCell("Samowystarcz.", "dom bez sieci", selfSuff, EnergyColors.Accent)
-            GaugeCell("Autokonsumpcja", "PV na żywo", autoCons, EnergyColors.Solar)
-            GaugeCell("Sprawność", "bateria DC", s.batteryDcEfficiencyPct, EnergyColors.Batt)
+            GaugeCell("Bez sieci", "udział w zużyciu", selfSuff, EnergyColors.Accent)
+            GaugeCell("Własne PV", "zużyte w domu", autoCons, EnergyColors.Solar)
+            GaugeCell("Bateria", "sprawność", s.batteryDcEfficiencyPct, EnergyColors.Batt)
         }
         Spacer(Modifier.height(6.dp))
-        Text(
-            "Magazyn: naładowano ${f1(s.batteryChargeKwh)} kWh · oddano ${f1(s.batteryDischargeKwh)} kWh · straty ${f1(s.batteryLossesKwh)} kWh",
-            fontSize = 12.sp,
-            color = Solar.Faint,
-            lineHeight = 16.sp
-        )
-        s.batteryEfficiencyPct?.let {
-            Text("Sprawność AC→AC (szacunek): ${f1(it)}%", fontSize = 12.sp, color = Solar.Faint)
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "Sieć→magazyn ${f1(s.gridBatteryChargeKwh)} kWh · magazyn→dom ${f1(s.batteryFromGridKwh)} kWh · straty ${f1(s.gridBatteryLossesKwh)} kWh",
-            fontSize = 12.sp,
-            color = Solar.Faint,
-            lineHeight = 16.sp
-        )
+        FwStatRow("Do baterii", "${f1(s.batteryChargeKwh)} kWh")
+        FwStatRow("Z baterii", "${f1(s.batteryDischargeKwh)} kWh")
+        FwStatRow("Straty w baterii", "${f1(s.batteryLossesKwh)} kWh")
+        FwStatRow("Kupione z sieci do baterii", "${f1(s.gridBatteryChargeKwh)} kWh")
     }
 }
 
@@ -951,99 +928,8 @@ private fun GaugeCell(label: String, sub: String, pct: Double?, color: Color) {
             }
         )
         Spacer(Modifier.height(7.dp))
-        Text(label, fontSize = 10.5.sp, color = Solar.InkSoft, fontWeight = FontWeight.Medium)
-        Text(sub, fontSize = 9.5.sp, color = Solar.Faint)
-    }
-}
-
-/* ==================== pieniądze ==================== */
-
-@Composable
-private fun PieniadzeCard(s: com.example.deyemonitor.data.SummaryStats) {
-    val savings = s.costG11Pln - s.costG12wPln
-    val periodStart = LocalDate.parse(s.from)
-    val pct = if (s.costG11Pln > 0.01) (savings / s.costG11Pln * 100.0) else 0.0
-    val t1 = s.gridImportT1Kwh
-    val t2 = s.gridImportT2Kwh
-    val tTot = t1 + t2
-    val maxCost = max(s.costG11Pln.coerceAtLeast(0.01), s.costG12wPln.coerceAtLeast(0.01))
-
-    FwCard(title = "Rachunek za import: G12W vs G11") {
-        Text(
-            if (savings >= 0) "Oszczędzasz na taryfie G12W" else "G12W wychodzi drożej niż G11",
-            fontSize = 12.5.sp,
-            color = Solar.InkSoft
-        )
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                "${f2(absOf(savings))}",
-                fontSize = 32.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-1).sp,
-                color = if (savings >= 0) EnergyColors.Good else Solar.Ink
-            )
-            Text(" zł", fontSize = 14.sp, color = Solar.InkSoft, modifier = Modifier.padding(bottom = 6.dp, start = 4.dp))
-        }
-        Spacer(Modifier.height(8.dp))
-        FwPill(
-            if (savings >= 0) "G12W −${f1(pct)}%" else "G12W +${f1(absOf(pct))}%",
-            if (savings >= 0) EnergyColors.Good else EnergyColors.Warn,
-            (if (savings >= 0) EnergyColors.Good else EnergyColors.Warn).copy(alpha = 0.12f)
-        )
-
-        Spacer(Modifier.height(12.dp))
-        HBar("G12W (Ty)", "${f2(s.costG12wPln)} zł", EnergyColors.T1, (s.costG12wPln / maxCost).toFloat())
-        Spacer(Modifier.height(8.dp))
-        HBar("G11", "${f2(s.costG11Pln)} zł", Solar.InkSoft.copy(alpha = 0.6f), (s.costG11Pln / maxCost).toFloat())
-
-        FwDivider()
-
-        Text("Import ${f1(tTot)} kWh wg strefy (G12W)", fontSize = 12.5.sp, color = Solar.InkSoft)
-        Spacer(Modifier.height(6.dp))
-        FwStackedBar(
-            segments = listOf(
-                t1.toFloat() to EnergyColors.T1,
-                t2.toFloat() to EnergyColors.T2
-            ),
-            height = 14.dp,
-            corner = 7.dp
-        )
-        if (tTot > 0.001) {
-            Spacer(Modifier.height(8.dp))
-            TariffLegend("T1 dzień · ${f1(t1)} kWh · ${f2(s.costT1Pln)} zł", EnergyColors.T1)
-            TariffLegend("${t2Legend(periodStart)} · ${f1(t2)} kWh · ${f2(s.costT2Pln)} zł", EnergyColors.T2)
-        } else {
-            Spacer(Modifier.height(4.dp))
-            Text("W tym okresie nie pobierano energii z sieci.", fontSize = 12.sp, color = Solar.InkSoft)
-        }
-        Spacer(Modifier.height(6.dp))
-        FwStatRow(
-            "Do magazynu",
-            "${f1(s.gridBatteryChargeKwh)} kWh (T2 ${f1(s.gridBatteryChargeT2Kwh)})",
-            valueColor = EnergyColors.T2
-        )
-        FwStatRow("Bezpośrednio do domu", "${f1(s.houseGridImportKwh)} kWh", valueColor = EnergyColors.Grid)
-        Text(
-            "Koszt liczony od całego importu, także energii pobranej wieczorem do magazynu.",
-            fontSize = 11.5.sp,
-            color = Solar.Faint,
-            lineHeight = 15.sp
-        )
-        FwDivider()
-        FwStatRow(
-            "Eksport (do depozytu)",
-            "${f1(s.gridExportKwh)} kWh",
-            valueColor = EnergyColors.Grid,
-            icon = { Icon(Icons.Filled.ShowChart, null, tint = EnergyColors.Grid, modifier = Modifier.size(16.dp)) }
-        )
-    }
-}
-
-@Composable
-private fun TariffLegend(text: String, color: Color) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        Box(Modifier.size(9.dp).clip(CircleShape).background(color))
-        Text(text, fontSize = 12.5.sp, color = Solar.InkSoft)
+        Text(label, fontSize = 12.5.sp, color = Solar.InkSoft, fontWeight = FontWeight.Medium)
+        Text(sub, fontSize = 11.sp, color = Solar.Faint)
     }
 }
 
@@ -1092,22 +978,12 @@ private fun DepositCard(
             Text("Brak danych o eksporcie.", fontSize = 12.5.sp, color = Solar.InkSoft)
             return@FwCard
         }
-        Text("kWh Eksport", fontSize = 11.sp, color = Solar.Faint)
-        Text("${f2(period.kwh)}", fontSize = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp, color = Solar.Ink)
-        Text(" wartość wg cen TGE: ${f2(period.pln)} zł", fontSize = 12.sp, color = Solar.Faint, modifier = Modifier.padding(top = 2.dp))
-        FwDivider()
-        val avgC = if (period.kwh > 0.01) period.pln / period.kwh else 0.0
-        val saldo = sales?.year?.pln ?: period.pln
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            KVCell("Eksport", "${f2(period.kwh)} kWh", Modifier.weight(1f))
-            KVCell("Wartość (TGE)", "${f2(period.pln)} zł", Modifier.weight(1f))
+        Column {
+            Text("${f2(period.pln)} zł", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Solar.Ink)
+            Text("za ${f1(period.kwh)} kWh oddane do sieci", fontSize = 13.sp, color = Solar.InkSoft)
         }
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            KVCell("Śr. cena sprzedaży", "${f2(avgC)} zł/kWh", Modifier.weight(1f))
-            KVCell("Saldo (rok)", "${f2(saldo)} zł", Modifier.weight(1f))
-        }
-        Spacer(Modifier.height(8.dp))
+        if (period.kwh > 0.01) FwStatRow("Średnia cena", "${f2(period.pln / period.kwh)} zł/kWh")
+        sales?.year?.let { FwStatRow("Ten rok razem", "${f2(it.pln)} zł") }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ActionButton(
                 "Raport PDF", Icons.Filled.PictureAsPdf, primary = true,
@@ -1115,14 +991,6 @@ private fun DepositCard(
                 onClick = { pdfLauncher.launch("Raport_${reportFrom}_$reportTo.pdf") }
             )
         }
-    }
-}
-
-@Composable
-private fun KVCell(label: String, value: String, modifier: Modifier = Modifier) {
-    Column(modifier = modifier) {
-        Text(label, fontSize = 11.sp, color = Solar.Faint)
-        Text(value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Solar.Ink, modifier = Modifier.padding(top = 3.dp))
     }
 }
 
@@ -1144,8 +1012,6 @@ private fun ActionButton(text: String, icon: androidx.compose.ui.graphics.vector
         Text(text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = fg)
     }
 }
-
-private fun absOf(v: Double) = if (v < 0) -v else v
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

@@ -234,7 +234,7 @@ private fun AdvisorCard(advisor: AdvisorResponse?, forecast: ForecastResponse?, 
                     .clickable(onClick = onMarket)
                     .padding(vertical = 4.dp)
             ) {
-                Text("Plan dnia", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = EnergyColors.Accent)
+                Text("Zobacz ceny", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = EnergyColors.Accent)
                 Icon(Icons.Filled.ChevronRight, null, tint = EnergyColors.Accent, modifier = Modifier.size(14.dp))
             }
         }
