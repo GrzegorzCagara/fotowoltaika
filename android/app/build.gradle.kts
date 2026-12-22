@@ -24,6 +24,7 @@ android {
         versionName = "1.0"
 
         buildConfigField("String", "API_TOKEN", "\"${secret("deye.api.token", "DEYE_API_TOKEN")}\"")
+        buildConfigField("String", "CONTROL_TOKEN", "\"${secret("deye.control.token", "DEYE_CONTROL_TOKEN")}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

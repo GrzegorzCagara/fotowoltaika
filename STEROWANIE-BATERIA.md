@@ -36,12 +36,13 @@ Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w 
 
 ## Etapy
 1. **Na sucho (działa).** `backend/charge_shadow.py` tylko czyta dane. Tabela `shadow_hours` porównuje plan z rzeczywistością.
-2. **Próba zapisu (kod gotowy).** Zmienia limit ładowania z sieci o 5 A, sprawdza i przywraca.
+2. **Próba zapisu (udana 22.12.2026).** Limit ładowania z sieci 40 → 35 → 40 A.
 3. **Automat (kod gotowy, wyłączony).** `backend/inverter_control.py`.
-4. **Przyciski w aplikacji (do zrobienia po udanej próbie).**
+4. **Przyciski w aplikacji (gotowe).** Karta „Plan baterii” na ekranie „Dom”.
 
 ## Uruchomienie sterowania
 1. Do `backend/.env` na serwerze dodać `CONTROL_TOKEN=` z długim losowym hasłem, innym niż `API_TOKEN`. Bez niego sterowanie jest zablokowane.
+   Ten sam token wpisać jako `deye.control.token=` w `android/local.properties` i zbudować aplikację. Bez niego przyciski są ukryte.
 2. Próba zapisu: `POST /api/v1/control/probe`.
 3. Odciąć loggerowi (192.168.1.166) internet w routerze. Sieć lokalna musi zostać. Przestaną wtedy działać Deye Cloud i jego aplikacja, także zdalny serwis instalatora.
 4. Włączyć: `POST /api/v1/control/mode/auto`.

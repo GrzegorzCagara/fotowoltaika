@@ -5,9 +5,11 @@ import androidx.lifecycle.viewModelScope
 import com.example.deyemonitor.data.ApiService
 import com.example.deyemonitor.data.AdvisorResponse
 import com.example.deyemonitor.data.AlertItem
+import com.example.deyemonitor.data.ApiError
 import com.example.deyemonitor.data.BatteryRangeResponse
 import com.example.deyemonitor.data.BatteryHealthResponse
 import com.example.deyemonitor.data.ChargePlanResponse
+import com.example.deyemonitor.data.ControlCommand
 import com.example.deyemonitor.data.DailyStats
 import com.example.deyemonitor.data.DiagnosticsResponse
 import com.example.deyemonitor.data.EnergySalesResponse
@@ -18,12 +20,14 @@ import com.example.deyemonitor.data.SelfSufficiencyResponse
 import com.example.deyemonitor.data.SolarStringsResponse
 import com.example.deyemonitor.data.SummaryStats
 import com.example.deyemonitor.data.VoltageResponse
+import com.google.gson.Gson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import retrofit2.HttpException
 import java.time.LocalDate
 
 class MainViewModel : ViewModel() {
@@ -43,6 +47,12 @@ class MainViewModel : ViewModel() {
 
     private val _chargePlan = MutableStateFlow<ChargePlanResponse?>(null)
     val chargePlan: StateFlow<ChargePlanResponse?> = _chargePlan.asStateFlow()
+
+    private val _controlBusy = MutableStateFlow(false)
+    val controlBusy: StateFlow<Boolean> = _controlBusy.asStateFlow()
+
+    private val _controlError = MutableStateFlow<String?>(null)
+    val controlError: StateFlow<String?> = _controlError.asStateFlow()
 
     private val _diagnostics = MutableStateFlow<DiagnosticsResponse?>(null)
     val diagnostics: StateFlow<DiagnosticsResponse?> = _diagnostics.asStateFlow()
@@ -191,6 +201,31 @@ class MainViewModel : ViewModel() {
                 // Handle error
             }
         }
+    }
+
+    fun sendControl(command: ControlCommand) {
+        if (_controlBusy.value) return
+        _controlBusy.value = true
+        viewModelScope.launch {
+            try {
+                _controlError.value = null
+                apiService.sendControl(command.path)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _controlError.value = controlErrorMessage(e)
+            } finally {
+                _controlBusy.value = false
+                loadChargePlan()
+            }
+        }
+    }
+
+    private fun controlErrorMessage(e: Exception): String {
+        if (e !is HttpException) return "Brak odpowiedzi z serwera. Sprawdź stan za chwilę."
+        if (e.code() == 403) return "Aplikacja ma zły token sterowania."
+        return runCatching { Gson().fromJson(e.response()?.errorBody()?.string(), ApiError::class.java)?.detail }
+            .getOrNull() ?: "Polecenie się nie udało (błąd ${e.code()})."
     }
 
     fun loadChargePlan() {

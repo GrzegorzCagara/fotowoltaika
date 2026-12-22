@@ -8,8 +8,11 @@ import retrofit2.Response
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.GET
+import retrofit2.http.POST
+import retrofit2.http.Path
 import retrofit2.http.Query
 import retrofit2.http.Streaming
+import java.util.concurrent.TimeUnit
 
 interface ApiService {
     @GET("api/v1/live")
@@ -41,6 +44,9 @@ interface ApiService {
 
     @GET("api/v1/charge-plan")
     suspend fun getChargePlan(): ChargePlanResponse
+
+    @POST("api/v1/control/{command}")
+    suspend fun sendControl(@Path("command", encoded = true) command: String): ControlStatus
 
     @GET("api/v1/diagnostics")
     suspend fun getDiagnostics(): DiagnosticsResponse
@@ -82,6 +88,8 @@ interface ApiService {
     companion object {
         private const val DEVICE_LAN_IP = "192.168.1.199"
         private const val PORT = 8000
+        private const val CONTROL_PATH = "/api/v1/control/"
+        private const val CONTROL_TIMEOUT_S = 90
         private const val USE_REMOTE_URL = true
         private const val REMOTE_URL = "https://debian-server.tail8124e8.ts.net/"
 
@@ -99,6 +107,14 @@ interface ApiService {
         }
 
         private val authClient: OkHttpClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                if (!chain.request().url.encodedPath.startsWith(CONTROL_PATH)) {
+                    return@addInterceptor chain.proceed(chain.request())
+                }
+                chain.withReadTimeout(CONTROL_TIMEOUT_S, TimeUnit.SECONDS).proceed(
+                    chain.request().newBuilder().header("X-Control-Token", BuildConfig.CONTROL_TOKEN).build()
+                )
+            }
             .addInterceptor { chain ->
                 val request = chain.request()
                     .newBuilder()

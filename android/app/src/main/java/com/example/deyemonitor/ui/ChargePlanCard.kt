@@ -25,8 +25,8 @@ import kotlin.math.abs
 private const val HOURS_FOR_COMPARISON = 24
 
 @Composable
-fun ChargePlanCard(plan: ChargePlanResponse) {
-    FwCard(title = "Plan baterii", aside = { if (plan.dryRun) FwPill("Na sucho") }) {
+fun ChargePlanCard(plan: ChargePlanResponse, controls: @Composable () -> Unit = {}) {
+    FwCard(title = "Plan baterii", aside = { PlanPill(plan.dryRun) }) {
         if (plan.available) {
             plan.slots.forEach { SlotRow(it) }
         } else {
@@ -35,13 +35,20 @@ fun ChargePlanCard(plan: ChargePlanResponse) {
         plan.comparison?.let { ComparisonText(it) }
         if (plan.dryRun) {
             Text(
-                "To tylko podgląd. Falownik nadal działa według Deye Cloud.",
+                "To tylko podgląd. Falownik działa według własnych ustawień lub Deye Cloud.",
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
                 color = Solar.Faint
             )
         }
+        controls()
     }
+}
+
+@Composable
+private fun PlanPill(dryRun: Boolean) {
+    if (dryRun) FwPill("Na sucho")
+    else FwPill("Steruje", EnergyColors.Good, EnergyColors.Good.copy(alpha = 0.12f))
 }
 
 @Composable
