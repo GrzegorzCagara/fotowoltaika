@@ -29,25 +29,35 @@ Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w 
 - Koszt limitu w symulacji: praktycznie zero, latem i zimą.
 - Eksport zatrzymuje się na ok. 6 kW (rejestr 143 = 6000). Przy pełnej baterii i mocnym słońcu
   reszta produkcji przepada. Przed zmianą sprawdzić warunki przyłączenia.
-- Do zrobienia przy sterowaniu:
-  - prąd ładowania ze słońca dobrany tak, żeby bateria kończyła ładowanie po południu, a nie rano,
-  - nocą 40 A, jeśli wystarczy czasu,
+- Sterowanie dobiera najniższy prąd (od 40 A), który wystarczy do naładowania ze słońca lub w tanim oknie.
+- Do zrobienia przed latem:
   - latem niższy górny limit (80% kosztuje ok. 34 zł za czerwiec–sierpień, 90% ok. 13 zł)
     i co jakiś czas pełne ładowanie do wyrównania ogniw.
 
 ## Etapy
-1. **Na sucho (gotowe).** `backend/charge_shadow.py` tylko czyta dane. Tabela `shadow_hours` porównuje plan z rzeczywistością.
-2. **Próba zapisu.** Jedna wartość, odczyt kontrolny, powrót do poprzedniej.
-3. **Automat.** Najpierw wyłączyć harmonogram w Deye Cloud, potem włączyć zapis.
-4. **Obsługa w aplikacji.** „Naładuj teraz”, „Wstrzymaj”, rezerwa, powrót do starych ustawień.
+1. **Na sucho (działa).** `backend/charge_shadow.py` tylko czyta dane. Tabela `shadow_hours` porównuje plan z rzeczywistością.
+2. **Próba zapisu (kod gotowy).** Zmienia limit ładowania z sieci o 5 A, sprawdza i przywraca.
+3. **Automat (kod gotowy, wyłączony).** `backend/inverter_control.py`.
+4. **Przyciski w aplikacji (do zrobienia po udanej próbie).**
 
-## Zasady zapisu (etapy 2–4)
-- Plan trafia do 6 przedziałów falownika, więc awaria serwera nie zatrzymuje pracy.
-- Zapis tylko przy zmianie, z odczytem kontrolnym i sztywnymi limitami.
-- Ładowanie baterii najwyżej 95 A (ok. 4,9 kW), ze słońca i z sieci razem. Przyłącze ma 14 kW.
-- Osobny token do sterowania.
-- Kopia ustawień falownika przed pierwszym zapisem.
+## Uruchomienie sterowania
+1. Do `backend/.env` na serwerze dodać `CONTROL_TOKEN=` z długim losowym hasłem, innym niż `API_TOKEN`. Bez niego sterowanie jest zablokowane.
+2. Próba zapisu: `POST /api/v1/control/probe`.
+3. Odciąć loggerowi (192.168.1.166) internet w routerze. Sieć lokalna musi zostać. Przestaną wtedy działać Deye Cloud i jego aplikacja, także zdalny serwis instalatora.
+4. Włączyć: `POST /api/v1/control/mode/auto`.
+5. Wyłączyć: `POST /api/v1/control/mode/off`. Zostaje zwykła autokonsumpcja bez ładowania z sieci.
+6. Na chwilę: `POST /api/v1/control/override/charge` albo `hold` (do końca bieżącej strefy), powrót: `plan`.
 
-Rejestry falownika odczytane 22.12.2026 (znaczenie do potwierdzenia przy próbie zapisu):
-146 = 255 (dni), 148–153 = godziny, 154–159 = moc, 166–171 = docelowy % baterii,
-172–177 = ładowanie z sieci, 128 = 40 A (limit ładowania z sieci), 108/109 = 150 A.
+Zapytania wymagają nagłówków `Authorization: Bearer <API_TOKEN>` i `X-Control-Token: <CONTROL_TOKEN>`.
+
+## Zabezpieczenia
+- Plan jest zapisany w 6 przedziałach falownika, więc awaria serwera nie zatrzymuje pracy.
+- Zapisywane są tylko rejestry: 108 i 128 (prąd ładowania), 148–153 (godziny), 166–171 (% baterii), 172–177 (ładowanie z sieci).
+  Limitu oddawania do sieci (143) program nie dotyka. 6 kW to moc zgłoszona w PGE, zmiana planowana wiosną 2027.
+- Limity na sztywno: bateria 20–100%, prąd do 95 A. Złe wartości są odrzucane przed zapisem.
+- Każdy zapis jest odczytywany i porównywany. Drobnych zmian nie zapisuje.
+- Pobór z sieci powyżej 12,5 kW zmniejsza ładowanie (przyłącze 14 kW).
+- 3 obce zmiany w ciągu doby (np. Deye Cloud) zatrzymują sterowanie i dają alert.
+- Brak łączności lub planu przez 30 minut daje alert.
+
+Znaczenie rejestrów potwierdzone 22.12.2026 w mapie `deye_p3` projektu ha-solarman i odczytami z falownika.

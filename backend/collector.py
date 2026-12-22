@@ -6,7 +6,6 @@ from queue import Empty
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 from pysolarmanv5 import (
-    PySolarmanV5,
     V5FrameError,
     NoSocketAvailableError,
 )
@@ -14,6 +13,7 @@ from umodbus.client.serial.redundancy_check import CRCError
 from umodbus.exceptions import ModbusError
 from models import Base, TelemetryRaw, DailyEnergyStats, BackfillState
 from g12w_calculator import G12WCalculator
+from inverter_link import LINK_LOCK, open_client
 from battery_health import BatteryHealthTracker, track_sample
 from energy_flow import ETA_CH, ETA_DIS, ETA_PV, calculate_energy_flow, inverter_input_and_loss_w
 
@@ -46,10 +46,6 @@ def _configure_sqlite(dbapi_connection, connection_record):
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
-INVERTER_IP = "192.168.1.166"
-INVERTER_PORT = 8899
-INVERTER_SERIAL = 1110731616
-SLAVE_ID = 1
 POLL_INTERVAL = 10  # seconds
 # Gaps up to this length are integrated; longer outages count as one sample.
 MAX_GAP_S = 600
@@ -278,16 +274,13 @@ class DeyeCollector:
             await asyncio.sleep(POLL_INTERVAL)
 
     def _fetch_data_sync(self):
+        with LINK_LOCK:
+            return self._read_telemetry()
+
+    def _read_telemetry(self):
         client = None
         try:
-            client = PySolarmanV5(
-                address=INVERTER_IP,
-                serial=INVERTER_SERIAL,
-                port=INVERTER_PORT,
-                mb_slave_id=SLAVE_ID,
-                verbose=False,
-                socket_timeout=3
-            )
+            client = open_client()
             # Read all live telemetry in contiguous blocks (<=125 registers per
             # request) so the values come from one coherent snapshot and cannot
             # drift apart when the load changes between separate reads.

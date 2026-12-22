@@ -171,8 +171,16 @@ class ChargePlanService:
         latest = db.query(TelemetryRaw).order_by(TelemetryRaw.timestamp.desc()).first()
         if latest is None or now - latest.timestamp > STALE_AFTER:
             return
-        slots = build_plan(self._hours_from(utc_hour(now), profile), latest.soc, self.settings, SHOWN_SLOTS)
-        self._plan = {"created_at": to_local(now).isoformat(timespec="minutes"), "soc": latest.soc, "slots": slots}
+        hours = self._hours_from(utc_hour(now), profile)
+        self._plan = {
+            "created_at": to_local(now).isoformat(timespec="minutes"),
+            "soc": latest.soc,
+            "hours": hours,
+            "slots": build_plan(hours, latest.soc, self.settings, SHOWN_SLOTS),
+        }
+
+    def current_plan(self):
+        return self._plan
 
     def _hours_from(self, start, profile):
         return forecast_hours(start, profile, self._pv, self.calculator)

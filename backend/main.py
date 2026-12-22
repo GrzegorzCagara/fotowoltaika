@@ -7,7 +7,7 @@ import threading
 import time
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from auth import verify_api_token
+from auth import verify_api_token, verify_control_token
 from sqlalchemy import text
 from models import Base, TelemetryRaw, DailyEnergyStats, DailyBatteryHealth, BackfillState
 from collector import DeyeCollector, DATABASE_URL, engine, SessionLocal, backfill_grid_charge_stats
@@ -26,10 +26,13 @@ from advisor import NightChargingAdvisor
 from charge_shadow import REFRESH_INTERVAL_S as PLAN_REFRESH_INTERVAL_S, ChargePlanService, Rates
 from diagnostics import SystemDiagnostics
 from forecast import PVForecaster
+from inverter_control import AUTO, ControlError, InverterControl
+from inverter_link import InverterLink
 from battery_range import BatteryRangeCalculator
 from equipment import build_voltage_snapshot
 from energy_prices import build_sales_snapshot, export_value_pln, refresh_sales_data
 from report import build_report_pdf
+from battery_stats import battery_stats
 from battery_health import BatteryHealthTracker, backfill_battery_health
 
 # Initialize database session using the single shared SQLite engine
@@ -83,12 +86,14 @@ EFFICIENCY_WINDOW_DAYS = 30
 STALE_AFTER_S = 300
 
 REFRESH_INTERVAL_S = 20 * 60
+CONTROL_INTERVAL_S = 30
 
 WARSAW = ZoneInfo("Europe/Warsaw")
 logger = logging.getLogger("DeyeMonitor")
 
 
 charge_plan_service = ChargePlanService(SessionLocal, forecaster, G12WCalculator(), Rates(RATE_T1, RATE_T2))
+inverter_control = InverterControl(SessionLocal, charge_plan_service, InverterLink())
 
 
 def _localize_utc(ts):
@@ -362,12 +367,19 @@ def _sales_refresher_loop():
         time.sleep(REFRESH_INTERVAL_S)
 
 def _charge_plan_loop():
+    refreshed_at = None
     while True:
         try:
-            charge_plan_service.refresh()
+            due = refreshed_at is None or time.monotonic() - refreshed_at >= PLAN_REFRESH_INTERVAL_S
+            if due:
+                refreshed_at = time.monotonic()
+                charge_plan_service.refresh()
+            if due or inverter_control.needs_retry():
+                inverter_control.tick()
+            inverter_control.protect_connection()
         except Exception:
-            logger.exception("charging plan refresh failed")
-        time.sleep(PLAN_REFRESH_INTERVAL_S)
+            logger.exception("charging plan loop failed")
+        time.sleep(CONTROL_INTERVAL_S)
 
 
 @asynccontextmanager
@@ -740,6 +752,11 @@ def get_summary_stats(
     return _compute_summary(db, d_from, d_to)
 
 
+def _soh_at(db, day):
+    rows = db.query(DailyBatteryHealth.weighted_discharge_kwh).filter(DailyBatteryHealth.date <= day).all()
+    return health_tracker.soh_for(sum(w or 0.0 for (w,) in rows)) if rows else None
+
+
 @api.get("/api/v1/report/pdf")
 def download_report_pdf(
     from_date: str = Query(..., alias="from"),
@@ -753,7 +770,8 @@ def download_report_pdf(
         raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
 
     summary = _compute_summary(db, d_from, d_to)
-    pdf = build_report_pdf(summary)
+    battery = battery_stats(db, d_from, d_to, _local_day_bounds_utc, health_tracker.capacity_kwh)
+    pdf = build_report_pdf(summary, battery=battery, soh_pct=_soh_at(db, d_to))
 
     filename = f"raport_{from_date}_{to_date}.pdf"
     return Response(
@@ -882,7 +900,36 @@ def get_night_advisor(db = Depends(get_db)):
 
 @api.get("/api/v1/charge-plan")
 def get_charge_plan(db = Depends(get_db)):
-    return charge_plan_service.snapshot(db)
+    control = inverter_control.status(db)
+    return {**charge_plan_service.snapshot(db), "dry_run": control["mode"] != AUTO, "control": control}
+
+
+def _control(action, db):
+    try:
+        action()
+    except ControlError as error:
+        raise HTTPException(status_code=409, detail=str(error))
+    except Exception:
+        logger.exception("inverter control request failed")
+        raise HTTPException(status_code=502, detail="Falownik nie odpowiedział")
+    db.expire_all()
+    return inverter_control.status(db)
+
+
+@api.post("/api/v1/control/probe", dependencies=[Depends(verify_control_token)])
+def probe_control(db = Depends(get_db)):
+    return _control(inverter_control.probe, db)
+
+
+@api.post("/api/v1/control/mode/{mode}", dependencies=[Depends(verify_control_token)])
+def set_control_mode(mode: str, db = Depends(get_db)):
+    return _control(lambda: inverter_control.set_mode(mode), db)
+
+
+@api.post("/api/v1/control/override/{action}", dependencies=[Depends(verify_control_token)])
+def override_control(action: str, db = Depends(get_db)):
+    return _control(lambda: inverter_control.override(None if action == "plan" else action), db)
+
 
 @api.get("/api/v1/diagnostics")
 def get_system_diagnostics(db = Depends(get_db)):
@@ -1136,6 +1183,7 @@ def get_system_alerts(db = Depends(get_db)):
                 "message": "PGE wyłączyło prąd, falownik przeszedł w tryb awaryjny (Off-grid).",
                 "type": "error"
             })
+    alerts += inverter_control.alerts(db)
     return {"alerts": alerts}
 
 app.include_router(api)
