@@ -103,6 +103,30 @@ data class AdvisorResponse(
     @SerializedName("current_soc") val currentSoc: Double
 )
 
+data class ChargePlanResponse(
+    val available: Boolean = false,
+    @SerializedName("dry_run") val dryRun: Boolean = true,
+    val slots: List<ChargeSlot> = emptyList(),
+    val comparison: PlanComparison? = null
+)
+
+data class ChargeSlot(
+    val start: String,
+    val end: String,
+    val zone: String,
+    val mode: String,
+    @SerializedName("target_soc") val targetSoc: Int,
+    @SerializedName("expected_end_soc") val expectedEndSoc: Int
+)
+
+data class PlanComparison(
+    val hours: Int = 0,
+    val since: String? = null,
+    @SerializedName("saved_pln") val savedPln: Double = 0.0,
+    @SerializedName("real_t1_kwh") val realT1Kwh: Double = 0.0,
+    @SerializedName("planned_t1_kwh") val plannedT1Kwh: Double = 0.0
+)
+
 data class DiagnosticsResponse(
     val warnings: List<String>,
     @SerializedName("estimated_cycles") val estimatedCycles: Double,

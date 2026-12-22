@@ -75,6 +75,7 @@ fun TerazScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}, onMarket: (
     val live by viewModel.liveStatus.collectAsState()
     val daily by viewModel.dailyStats.collectAsState()
     val advisor by viewModel.advisor.collectAsState()
+    val chargePlan by viewModel.chargePlan.collectAsState()
     val forecast by viewModel.forecast.collectAsState()
     val sales by viewModel.energySales.collectAsState()
     val alerts by viewModel.alerts.collectAsState()
@@ -108,6 +109,7 @@ fun TerazScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}, onMarket: (
         }
 
         AdvisorCard(advisor, forecast, sales, onMarket)
+        chargePlan?.let { ChargePlanCard(it) }
         PowerFlowCard(live)
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -63,6 +63,21 @@ class HourlyExport(Base):
     export_kwh = Column(Float, default=0.0)
 
 
+class ShadowHour(Base):
+    """One finished hour of the charging plan dry run, next to what really happened."""
+    __tablename__ = "shadow_hours"
+
+    start = Column(DateTime, primary_key=True)  # naive UTC
+    zone = Column(String(10))
+    mode = Column(String(10))
+    target_soc = Column(Float)
+    planned_soc = Column(Float)       # % at the end of the hour
+    real_soc = Column(Float)          # % at the end of the hour
+    real_net_kwh = Column(Float)      # + import, - export
+    planned_net_kwh = Column(Float)   # + import, - export
+    saved_pln = Column(Float)
+
+
 class DailyBatteryHealth(Base):
     __tablename__ = "daily_battery_health"
 

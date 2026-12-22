@@ -23,6 +23,7 @@ from energy_flow import (
 )
 from g12w_calculator import G12WCalculator
 from advisor import NightChargingAdvisor
+from charge_shadow import REFRESH_INTERVAL_S as PLAN_REFRESH_INTERVAL_S, ChargePlanService, Rates
 from diagnostics import SystemDiagnostics
 from forecast import PVForecaster
 from battery_range import BatteryRangeCalculator
@@ -85,6 +86,9 @@ REFRESH_INTERVAL_S = 20 * 60
 
 WARSAW = ZoneInfo("Europe/Warsaw")
 logger = logging.getLogger("DeyeMonitor")
+
+
+charge_plan_service = ChargePlanService(SessionLocal, forecaster, G12WCalculator(), Rates(RATE_T1, RATE_T2))
 
 
 def _localize_utc(ts):
@@ -357,6 +361,15 @@ def _sales_refresher_loop():
             logger.exception("energy-prices refresh failed")
         time.sleep(REFRESH_INTERVAL_S)
 
+def _charge_plan_loop():
+    while True:
+        try:
+            charge_plan_service.refresh()
+        except Exception:
+            logger.exception("charging plan refresh failed")
+        time.sleep(PLAN_REFRESH_INTERVAL_S)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     def run_backfill():
@@ -379,6 +392,7 @@ async def lifespan(app: FastAPI):
     collector_task = asyncio.create_task(collector.run())
     threading.Thread(target=_sales_refresher_loop, daemon=True).start()
     threading.Thread(target=run_backfill, daemon=True).start()
+    threading.Thread(target=_charge_plan_loop, daemon=True).start()
     yield
     collector_task.cancel()
 
@@ -865,6 +879,10 @@ def get_night_advisor(db = Depends(get_db)):
     latest = db.query(TelemetryRaw).order_by(TelemetryRaw.timestamp.desc()).first()
     soc = latest.soc if latest else 50.0
     return advisor.get_advice(soc)
+
+@api.get("/api/v1/charge-plan")
+def get_charge_plan(db = Depends(get_db)):
+    return charge_plan_service.snapshot(db)
 
 @api.get("/api/v1/diagnostics")
 def get_system_diagnostics(db = Depends(get_db)):
