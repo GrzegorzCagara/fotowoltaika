@@ -82,6 +82,58 @@ def battery_period_metrics(records, soc_start=None, soc_end=None,
     }
 
 
+# A measured day outside this loss range means the register does not carry the
+# inverter AC power, so the day falls back to the estimate.
+PLAUSIBLE_LOSS_SHARE = (0.01, 0.5)
+
+
+def inverter_input_and_loss_w(pv_w, battery_w, inverter_ac_w):
+    """Energy entering the inverter and the part lost in it, from one sample.
+
+    battery_w: + discharge, - charge; inverter_ac_w: + to AC side, - from AC side.
+    """
+    input_w = pv_w + max(battery_w, 0.0) + max(-inverter_ac_w, 0.0)
+    return input_w, pv_w + battery_w - inverter_ac_w
+
+
+def is_inverter_measured(record):
+    energy_in = getattr(record, "inverter_input_kwh", None)
+    loss = getattr(record, "inverter_loss_kwh", None)
+    if not energy_in or loss is None:
+        return False
+    low, high = PLAUSIBLE_LOSS_SHARE
+    return low <= loss / energy_in <= high
+
+
+def inverter_day_kwh(record):
+    """(input, loss) of one day: measured when available, otherwise estimated."""
+    if is_inverter_measured(record):
+        return record.inverter_input_kwh, record.inverter_loss_kwh
+    pv = _num(getattr(record, "pv_kwh", 0.0))
+    charge = _num(getattr(record, "battery_charge_kwh", 0.0))
+    discharge = _num(getattr(record, "battery_discharge_kwh", 0.0))
+    from_grid = (_num(getattr(record, "grid_battery_charge_t1_kwh", 0.0))
+                 + _num(getattr(record, "grid_battery_charge_t2_kwh", 0.0)))
+    loss = pv * (1 - ETA_PV) + discharge * (1 - ETA_DIS) + charge * (1 / ETA_CH - 1)
+    return pv + discharge + from_grid, loss
+
+
+def inverter_period_metrics(records):
+    days = [inverter_day_kwh(r) for r in records]
+    energy_in = sum(d[0] for d in days)
+    loss = sum(d[1] for d in days)
+    available = energy_in > 0.05
+    return {
+        "inverter_metrics_available": available,
+        "inverter_input_kwh": round(energy_in, 2),
+        "inverter_output_kwh": round(energy_in - loss, 2),
+        "inverter_losses_kwh": round(loss, 2),
+        "inverter_efficiency_pct": round((1 - loss / energy_in) * 100.0, 1) if available else 0.0,
+        "inverter_days": len(days),
+        "inverter_measured_days": sum(is_inverter_measured(r) for r in records),
+    }
+
+
 def house_consumption_ac_kwh(pv_kwh, battery_charge_kwh, battery_discharge_kwh,
                              grid_import_kwh, grid_export_kwh):
     """House consumption on the AC side rebuilt from measured energy counters.

@@ -188,6 +188,7 @@ fun HistoriaScreen(viewModel: MainViewModel, onAlerts: () -> Unit = {}) {
             WskaznikiCard(s, ranges[selIdx].label)
 
             val selPeriod = s.exportValuePln?.let { SalesPeriod(kwh = s.gridExportKwh, pln = it) }
+            InverterLossCard(s)
             SectionTitle("Pieniądze")
             BillCard(s)
             DepositCard(selPeriod, sales, ranges[selIdx].label, ranges[selIdx].from, ranges[selIdx].to)

@@ -115,7 +115,11 @@ def _header_table(period_label, sub_lines):
 
 def _kpi_table(cells):
     """cells: list of (label, value) tuples."""
-    t = Table([[Paragraph(l, _styles()["kpi_l"]), Paragraph(v, _styles()["kpi_v"])] for l, v in cells], colWidths=[44.5 * mm] * 4)
+    st = _styles()
+    t = Table(
+        [[Paragraph(v, st["kpi_v"]) for _, v in cells], [Paragraph(l, st["kpi_l"]) for l, _ in cells]],
+        colWidths=[44.5 * mm] * len(cells),
+    )
     t.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), CARD),
         ("ALIGN", (0, 0), (-1, -1), "CENTER"),
@@ -134,8 +138,8 @@ def _kv_table(pairs):
     style = [
         ("LEFTPADDING", (0, 0), (-1, -1), 8),
         ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-        ("TOPPADDING", (0, 0), (-1, -1), 5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
     ]
     for i in range(len(rows)):
@@ -148,6 +152,19 @@ def _kv_table(pairs):
 
 def _percent(value):
     return "za mało danych" if value is None else f"{value:.1f} %"
+
+
+def _inverter_rows(summary):
+    if not summary["inverter_metrics_available"]:
+        return [("Straty falownika", "brak danych")]
+    measured, days = summary["inverter_measured_days"], summary["inverter_days"]
+    return [
+        ("Energia na wejściu", f"{summary['inverter_input_kwh']:.1f} kWh"),
+        ("Energia na wyjściu", f"{summary['inverter_output_kwh']:.1f} kWh"),
+        ("Straty falownika", f"{summary['inverter_losses_kwh']:.1f} kWh"),
+        ("Sprawność falownika", f"{summary['inverter_efficiency_pct']:.1f} %"),
+        ("Dni zmierzone (pozostałe to szacunek)", f"{measured} z {days}"),
+    ]
 
 
 def build_report_pdf(summary: dict, period_label: str | None = None) -> bytes:
@@ -169,7 +186,7 @@ def build_report_pdf(summary: dict, period_label: str | None = None) -> bytes:
     story = []
     story.append(_header_table(period_label, f"wygenerowano: {generated}"))
 
-    story.append(Spacer(1, 6 * mm))
+    story.append(Spacer(1, 4 * mm))
     pv, house, grid_exp = summary["pv_kwh"], summary["house_consumption_kwh"], summary["grid_export_kwh"]
     grid_imp = summary["grid_import_t1_kwh"] + summary["grid_import_t2_kwh"]
     story.append(_kpi_table([
@@ -181,7 +198,7 @@ def build_report_pdf(summary: dict, period_label: str | None = None) -> bytes:
 
     story.append(Spacer(1, 7 * mm))
     story.append(Paragraph("Magazyn energii", st["secg"]))
-    story.append(Spacer(1, 2.5 * mm))
+    story.append(Spacer(1, 1.5 * mm))
     eff_from = summary.get("battery_efficiency_from")
     eff_to = summary.get("battery_efficiency_to")
     dc_value = _percent(summary["battery_dc_efficiency_pct"])
@@ -195,13 +212,19 @@ def build_report_pdf(summary: dict, period_label: str | None = None) -> bytes:
         ("Sprawność AC–AC (szacunek)", eff_value),
         ("Straty magazynu", f"{summary['battery_losses_kwh']:.1f} kWh"),
         ("Z sieci do magazynu", f"{summary.get('grid_battery_charge_kwh', 0.0):.1f} kWh"),
-        ("Z magazynu do domu", f"{summary.get('battery_from_grid_kwh', 0.0):.1f} kWh"),
+        ("Oddane z magazynu (AC, szacunek)", f"{summary['battery_ac_kwh']:.1f} kWh"),
+        ("w tym prąd kupiony wcześniej z sieci", f"{summary['battery_from_grid_kwh']:.1f} kWh"),
         ("Straty sieć→magazyn→dom", f"{summary.get('grid_battery_losses_kwh', 0.0):.1f} kWh"),
     ]))
 
-    story.append(Spacer(1, 6 * mm))
+    story.append(Spacer(1, 4 * mm))
+    story.append(Paragraph("Falownik", st["sec"]))
+    story.append(Spacer(1, 1.5 * mm))
+    story.append(_kv_table(_inverter_rows(summary)))
+
+    story.append(Spacer(1, 4 * mm))
     story.append(Paragraph("Sieć i koszty", st["sec"]))
-    story.append(Spacer(1, 2.5 * mm))
+    story.append(Spacer(1, 1.5 * mm))
     story.append(_kv_table([
         ("Import T1 (szczyt)", f"{summary['grid_import_t1_kwh']:.1f} kWh"),
         ("Import T2 (poza szczytem)", f"{summary['grid_import_t2_kwh']:.1f} kWh"),
@@ -210,25 +233,21 @@ def build_report_pdf(summary: dict, period_label: str | None = None) -> bytes:
         ("Oszczędności względem domu bez PV (G11)", f"{summary['period_savings_pln']:.2f} zł"),
     ]))
 
-    story.append(Spacer(1, 6 * mm))
+    story.append(Spacer(1, 4 * mm))
     story.append(Paragraph("Depozyt prosumencki", st["sec"]))
-    story.append(Spacer(1, 2.5 * mm))
+    story.append(Spacer(1, 1.5 * mm))
     story.append(_kv_table([
         ("Eksport w okresie", f"{grid_exp:.1f} kWh"),
         ("Wartość wg cen TGE", f"{summary['export_value_pln']:.2f} zł"),
     ]))
 
-    story.append(Spacer(1, 6 * mm))
+    story.append(Spacer(1, 4 * mm))
     story.append(Paragraph(
-        "Straty magazynu to bilans DC z uwzględnieniem zmiany SOC (naładowanie − "
-        "rozładowanie − ΔSOC × 16 kWh); sprawność AC–AC odtwarza obie strony AC "
-        "przez sprawność ładowarki 96% i falownika 92%. "
-        "Zużycie domu liczone jest po stronie AC z liczników energii "
-        "(PV × 97%, bateria przez sprawność ładowania/rozładowania, import − eksport), "
-        "bo rejestr 653 jest wielkością pochodną i nie pozwala rozdzielić strat falownika. "
-        "Import z sieci do magazynu jest rozdzielany na podstawie chwilowego "
-        "poboru domu i mocy ładowania; strata sieć→magazyn→dom liczy konwersję "
-        "AC/DC i DC/AC.",
+        "Straty magazynu = ładowanie − rozładowanie − zmiana naładowania (DC). "
+        "Straty falownika = PV + bateria (DC) − moc AC falownika; w dniach bez pomiaru "
+        "szacunek ze stałych sprawności (PV 97%, ładowanie 96%, rozładowanie 92%). "
+        "Zużycie domu = import − eksport + energia AC z falownika. "
+        "Podział energii magazynu na pochodzącą z PV i z sieci jest szacunkiem.",
         _styles()["foot"],
     ))
     story.append(Spacer(1, 1.5 * mm))
