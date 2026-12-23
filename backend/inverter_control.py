@@ -7,10 +7,10 @@ from datetime import datetime, timedelta, timezone
 
 from charge_plan import CHARGE, HOLD
 from charge_shadow import to_local
-from inverter_clock import ClockError, InverterClock
+from inverter_clock import InverterClock
 from inverter_settings import (
     EVERY_DAY, FIRST_REGISTER, GRID_CHARGE_A, GRID_CHARGE_ENABLED, LAST_REGISTER, SCHEDULE_DAYS,
-    InverterSettings, needs_write, parse_settings, self_use_settings, settings_for, with_override,
+    InverterSettings, in_inverter_time, needs_write, parse_settings, self_use_settings, settings_for, with_override,
 )
 from models import ControlState, ControlWrite, TelemetryRaw
 
@@ -22,6 +22,7 @@ EXTERNAL_CHANGE_MEMORY = timedelta(days=1)
 IMPORT_LIMIT_W = 12_500  # the grid connection allows 14 kW
 MIN_GRID_A = 10
 ERROR_ALERT_AFTER = timedelta(minutes=30)
+CLOCK_ALERT_MIN = 30
 
 
 class ControlError(RuntimeError):
@@ -49,6 +50,7 @@ class InverterControl:
         self.plan_service = plan_service
         self.link = link
         self.clock = clock or InverterClock(link)
+        self.clock_minutes_ahead = None
         self._lock = threading.Lock()
 
     def probe(self, now=None):
@@ -68,13 +70,6 @@ class InverterControl:
                 raise ControlError(f"Próba nieudana: {before.grid_charge_a} → {changed} → {restored} A")
             state.probed_at = now or utc_now()
             state.original = state.original or _dump(before)
-
-    def correct_clock(self):
-        with self._session():
-            try:
-                self.clock.correct()
-            except ClockError as error:
-                raise ControlError(str(error)) from error
 
     def set_mode(self, mode, now=None):
         now = now or utc_now()
@@ -111,6 +106,14 @@ class InverterControl:
         with self._session() as (db, state):
             if state.mode == AUTO:
                 self._try_to_follow_plan(db, state, now)
+            else:
+                self._watch_clock()
+
+    def _watch_clock(self):
+        try:
+            self.clock_minutes_ahead = self.clock.minutes_ahead()
+        except Exception:
+            logger.warning("Inverter clock unavailable", exc_info=True)
 
     def protect_connection(self, now=None):
         """Slow down grid charging at once when the house and battery together draw too much."""
@@ -141,10 +144,20 @@ class InverterControl:
             "override": state.override_action,
             "last_write_at": to_local(state.written_at).isoformat(timespec="minutes") if state.written_at else None,
             "error": state.error,
+            "clock_minutes_ahead": self.clock_minutes_ahead,
         }
 
     def alerts(self, db, now=None):
-        now = now or utc_now()
+        return self._clock_alerts() + self._control_alerts(db, now or utc_now())
+
+    def _clock_alerts(self):
+        minutes = self.clock_minutes_ahead
+        if minutes is None or abs(minutes) <= CLOCK_ALERT_MIN:
+            return []
+        direction = "spieszy się" if minutes > 0 else "spóźnia się"
+        return [_alert("Zegar falownika", f"Zegar {direction} o {abs(minutes)} min. Ustaw godzinę na ekranie falownika.")]
+
+    def _control_alerts(self, db, now):
         state = db.get(ControlState, 1)
         if state is None:
             return []
@@ -193,10 +206,11 @@ class InverterControl:
                 return
         if state.override_until and now >= state.override_until:
             state.override_action, state.override_until = None, None
-        self.clock.correct()
+        self.clock_minutes_ahead = self.clock.minutes_ahead()
         plan = self._plan()
         slots = with_override(plan["slots"], state.override_action, plan["soc"])
         wanted = settings_for(slots, plan["hours"], to_local(now), plan["soc"], self.plan_service.settings)
+        wanted = in_inverter_time(wanted, self.clock_minutes_ahead, current)
         if state.grid_limit_until and now < state.grid_limit_until and written is not None:
             wanted = replace(wanted, grid_charge_a=min(wanted.grid_charge_a, written.grid_charge_a))
         if force or needs_write(current, wanted):

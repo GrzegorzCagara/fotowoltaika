@@ -22,6 +22,7 @@ MIN_SOC, MAX_SOC = 20, 100
 MIN_CHARGE_A = 40
 GENTLE_GRID_A = 20
 FINISH_BEFORE_TARIFF_END = 1.1
+CLOCK_STEP_MIN = 5
 MATERIAL_SOC_CHANGE = 5
 MATERIAL_AMPS_CHANGE = 10
 
@@ -88,6 +89,26 @@ def self_use_settings(day):
         max_charge_a=RECOMMENDED_CHARGE_A,
         grid_charge_a=GENTLE_GRID_A,
     )
+
+
+def in_inverter_time(settings, minutes_ahead, current):
+    """Move the slots by the error of the inverter clock, without rewriting them for every small drift."""
+    nearest = round(minutes_ahead / CLOCK_STEP_MIN) * CLOCK_STEP_MIN
+    for step in (nearest, nearest - CLOCK_STEP_MIN, nearest + CLOCK_STEP_MIN):
+        moved = _moved(settings, step)
+        if abs(minutes_ahead - step) < CLOCK_STEP_MIN and moved.times == current.times:
+            return moved
+    return _moved(settings, nearest)
+
+
+def _moved(settings, minutes):
+    def move(time):
+        hour, minute = divmod((time // 100 * 60 + time % 100 + minutes) % (24 * 60), 60)
+        return hour * 100 + minute
+
+    slots = sorted(zip(map(move, settings.times), settings.socs, settings.grid_charge))
+    times, socs, grid_charge = zip(*slots)
+    return replace(settings, times=times, socs=socs, grid_charge=grid_charge)
 
 
 def with_override(slots, action, soc):

@@ -7,7 +7,7 @@ from sqlalchemy.orm import sessionmaker
 from charge_plan import HourForecast, PlannerSettings, build_plan
 from charge_shadow import to_local
 from g12w_calculator import G12WCalculator
-from inverter_clock import InverterClock, decode_time, encode_time
+from inverter_clock import ClockError, InverterClock, decode_time
 from inverter_control import AUTO, CONFLICT, OFF, MIN_GRID_A, ControlError, InverterControl
 from inverter_settings import (
     FIRST_REGISTER, InverterSettings, UnsafeSettings, needs_write, self_use_settings, settings_for,
@@ -17,6 +17,10 @@ from models import ControlState, ControlWrite, TelemetryRaw
 EVENING = datetime(2026, 12, 8, 21, 5)   # 22:05 in Warsaw
 LOCAL_EVENING = datetime(2026, 12, 8, 22, 5)
 ALLOWED = {108, 128, *range(148, 154), *range(166, 178)}
+
+
+def encode_time(at):
+    return ((at.year - 2000) << 8 | at.month, at.day << 8 | at.hour, at.minute << 8 | at.second)
 
 
 class FakeInverter:
@@ -292,65 +296,81 @@ def set_inverter_clock(inverter, at):
     inverter.registers[62:65] = encode_time(at)
 
 
+def charging_at(registers, local, minutes_ahead):
+    """What the inverter does at a real time, judged by its own clock."""
+    shown = local + timedelta(minutes=minutes_ahead)
+    time = shown.hour * 100 + shown.minute
+    slot = max((i for i in range(6) if registers[148 + i] <= time), default=5)
+    return registers[166 + slot], registers[172 + slot]
+
+
 def test_clock_registers_read_from_the_real_inverter():
     assert decode_time([6668, 5901, 10253]) == datetime(2026, 12, 23, 13, 40, 13)
     assert encode_time(datetime(2026, 12, 23, 13, 40, 13)) == (6668, 5901, 10253)
-    assert decode_time([0, 0, 0]) is None
+    with pytest.raises(ClockError):
+        decode_time([0, 0, 0])
 
 
-@pytest.mark.parametrize("error", [timedelta(minutes=46), timedelta(minutes=-3), timedelta(hours=1), timedelta(days=400)])
-def test_wrong_clock_is_set_before_the_schedule(setup, error):
+@pytest.mark.parametrize("error", [0, 47, -5, -60, 60, 300, -719, 719, 24 * 60 * 400 + 47])
+def test_charging_follows_real_time_whatever_the_inverter_clock_shows(setup, error):
+    control, inverter, _ = setup
+    enable(control)
+    right = list(inverter.registers)
+    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(minutes=error))
+    control.tick(EVENING)
+    assert list(inverter.registers[148:154]) == sorted(set(inverter.registers[148:154]))
+    for minute in range(0, 24 * 60, 10):
+        at = datetime(2026, 12, 9) + timedelta(minutes=minute)
+        if at.minute in (0, 50):
+            continue
+        assert charging_at(inverter.registers, at, error) == charging_at(right, at, 0), at
+
+
+def test_slots_move_by_the_clock_error(setup):
+    control, inverter, _ = setup
+    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(minutes=46))
+    enable(control)
+    assert list(inverter.registers[148:154]) == [45, 645, 1345, 1545, 2245, 2345]
+
+
+def test_small_drift_does_not_rewrite_the_schedule(setup, db):
+    control, inverter, _ = setup
+    enable(control)
+    inverter.writes.clear()
+    for minutes in (1, 3, 4, 2, -4):
+        set_inverter_clock(inverter, LOCAL_EVENING + timedelta(minutes=minutes))
+        control.tick(EVENING)
+    assert inverter.writes == []
+    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(minutes=5))
+    control.tick(EVENING)
+    assert inverter.registers[148] == 5
+    assert state_of(db).external_changes == 0
+
+
+def test_clock_is_never_written(setup):
+    control, inverter, _ = setup
+    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(minutes=46))
+    enable(control)
+    control.set_mode(OFF, EVENING)
+    assert all(start >= 108 for start, _ in inverter.writes)
+
+
+def test_schedule_is_not_written_when_the_clock_makes_no_sense(setup, db):
     control, inverter, _ = setup
     control.probe(EVENING)
-    set_inverter_clock(inverter, LOCAL_EVENING + error)
-    inverter.writes.clear()
-    control.set_mode(AUTO, EVENING)
-    assert inverter.writes[0] == (62, encode_time(LOCAL_EVENING))
-    assert len(inverter.writes) > 1
-
-
-def test_unreadable_clock_is_set(setup):
-    control, inverter, _ = setup
     inverter.registers[62:65] = [0, 0, 0]
-    enable(control)
-    assert decode_time(inverter.registers[62:65]) == LOCAL_EVENING
-
-
-def test_small_clock_error_is_left_alone(setup):
-    control, inverter, _ = setup
-    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(seconds=90))
-    enable(control)
-    assert all(start != 62 for start, _ in inverter.writes)
-
-
-def test_clock_is_checked_again_while_control_runs(setup):
-    control, inverter, _ = setup
-    enable(control)
     inverter.writes.clear()
-    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(hours=1))
-    control.tick(EVENING + timedelta(minutes=15))
-    assert inverter.writes == [(62, encode_time(LOCAL_EVENING))]
-
-
-def test_schedule_is_not_written_when_the_clock_cannot_be_set(setup, db):
-    control, inverter, _ = setup
-    control.probe(EVENING)
-    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(minutes=46))
-    inverter.writes.clear()
-    inverter.ignores_writes = True
     control.set_mode(AUTO, EVENING)
-    assert [start for start, _ in inverter.writes] == [62]
-    assert "zegara" in state_of(db).error
+    assert inverter.writes == []
+    assert "godzinę" in state_of(db).error
 
 
-def test_clock_can_be_set_while_control_is_off(setup, db):
+@pytest.mark.parametrize("minutes, text", [(29, None), (47, "spieszy się o 47"), (-60, "spóźnia się o 60")])
+def test_big_clock_error_is_reported_even_when_control_is_off(setup, db, minutes, text):
     control, inverter, _ = setup
-    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(minutes=46))
+    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(minutes=minutes))
     control.tick(EVENING)
     assert inverter.writes == []
-    control.correct_clock()
-    assert inverter.writes == [(62, encode_time(LOCAL_EVENING))]
-    inverter.ignores_writes = True
-    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(minutes=46))
-    with pytest.raises(ControlError):
-        control.correct_clock()
+    assert control.status(db)["clock_minutes_ahead"] == minutes
+    alerts = control.alerts(db, EVENING)
+    assert alerts == [] if text is None else text in alerts[0]["message"]

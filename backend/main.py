@@ -924,11 +924,6 @@ def probe_control(db = Depends(get_db)):
     return _control(inverter_control.probe, db)
 
 
-@api.post("/api/v1/control/clock", dependencies=[Depends(verify_control_token)])
-def correct_inverter_clock(db = Depends(get_db)):
-    return _control(inverter_control.correct_clock, db)
-
-
 @api.post("/api/v1/control/mode/{mode}", dependencies=[Depends(verify_control_token)])
 def set_control_mode(mode: str, db = Depends(get_db)):
     return _control(lambda: inverter_control.set_mode(mode), db)

@@ -58,11 +58,11 @@ Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w 
 Zapytania wymagają nagłówków `Authorization: Bearer <API_TOKEN>` i `X-Control-Token: <CONTROL_TOKEN>`.
 
 ## Zabezpieczenia
-- Zegar falownika (62–64) jest sprawdzany co 15 minut i ustawiany, gdy różnica przekracza 2 minuty. 23.12.2026 spieszył się o 47 minut,
-  więc harmonogram ruszałby za wcześnie. Przy złym zegarze, którego nie da się ustawić, plan nie jest zapisywany.
-  Ręcznie: `POST /api/v1/control/clock` (działa też przy wyłączonym sterowaniu).
+- Harmonogram działa według zegara falownika, a ten potrafi odjechać (23.12.2026 spieszył się o 47 minut). Zapis zegara przez Modbus
+  falownik ignoruje (Time Sync jest wyłączony), więc program co 15 minut mierzy różnicę i przesuwa o nią godziny w harmonogramie.
+  Krok to 5 minut. Przy różnicy ponad 30 minut jest alert: ustawić godzinę na ekranie falownika.
 - Plan jest zapisany w 6 przedziałach falownika, więc awaria serwera nie zatrzymuje pracy.
-- Zapisywane są tylko rejestry: 62–64 (zegar), 108 i 128 (prąd ładowania), 148–153 (godziny), 166–171 (% baterii), 172–177 (ładowanie z sieci).
+- Zapisywane są tylko rejestry: 108 i 128 (prąd ładowania), 148–153 (godziny), 166–171 (% baterii), 172–177 (ładowanie z sieci).
   Limitu oddawania do sieci (143) program nie dotyka. 6 kW to moc zgłoszona w PGE, zmiana planowana wiosną 2027.
 - Limity na sztywno: bateria 20–100%, prąd do 95 A. Złe wartości są odrzucane przed zapisem.
 - Każdy zapis jest odczytywany i porównywany. Drobnych zmian nie zapisuje.
