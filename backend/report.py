@@ -31,6 +31,9 @@ INK = colors.HexColor("#0B1220")
 MUTED = colors.HexColor("#64748B")
 WHITE = colors.white
 
+THROUGHPUT_LIMIT_KWH = 25000
+
+
 def _font_candidates():
     windir = os.environ.get("WINDIR", r"C:\Windows")
     win_fonts = os.path.join(windir, "Fonts")
@@ -215,19 +218,27 @@ def _daily_table(daily):
     return t
 
 
-def _battery_pages(b, soh_pct):
+def _throughput(discharged_kwh):
+    if discharged_kwh is None:
+        return "brak danych"
+    used_pct = 100.0 * discharged_kwh / THROUGHPUT_LIMIT_KWH
+    return f"{discharged_kwh / 1000.0:.2f} z {THROUGHPUT_LIMIT_KWH / 1000:.0f} MWh ({used_pct:.1f} %)"
+
+
+def _battery_pages(b, soh_pct, lifetime_discharge_kwh=None):
     st = _styles()
     small, medium = Spacer(1, 1.5 * mm), Spacer(1, 4 * mm)
     return [
         PageBreak(),
         Paragraph("Bateria: użytkowanie i żywotność", st["secg"]), small,
         _kv_table([
-            ("Bateria", "LiFePO4, 16 kWh, 314 Ah, 51,2 V; model przyjęty: Deye SE-F16-A"),
+            ("Bateria", "LiFePO4, 16 kWh, 314 Ah, 51,2 V; Deye SE-F16"),
             ("Zalecenia przyjęte w ocenie", "ładowanie do 95 A (4,9 kW), maks. 160 A (8,2 kW)"),
             ("Dni z danymi", f"{b['days']}"),
             ("Pełne cykle w okresie (rozładowanie / 16 kWh)", f"{b['cycles']:.1f}"),
             ("Cykle w przeliczeniu na rok", f"{b['cycles_per_year']:.0f}"),
             ("SOH (szacunek z cykli, nie pomiar)", "brak danych" if soh_pct is None else f"{soh_pct:.2f} %"),
+            ("Energia oddana od nowości / limit z instrukcji", _throughput(lifetime_discharge_kwh)),
             ("Ładowanie: z sieci / łącznie", f"{b['charge_from_grid_kwh']:.1f} / {b['charge_kwh']:.1f} kWh"),
             ("Moc ładowania: średnia / najwyższa", f"{b['avg_charge_kw']:.1f} / {b['max_charge_kw']:.1f} kW"),
             ("Moc rozładowania: średnia / najwyższa", f"{b['avg_discharge_kw']:.1f} / {b['max_discharge_kw']:.1f} kW"),
@@ -250,7 +261,8 @@ def _battery_pages(b, soh_pct):
     ]
 
 
-def build_report_pdf(summary: dict, period_label: str | None = None, battery=None, soh_pct=None) -> bytes:
+def build_report_pdf(summary: dict, period_label: str | None = None, battery=None, soh_pct=None,
+                     lifetime_discharge_kwh=None) -> bytes:
     _register_fonts()
     st = _styles()
 
@@ -340,6 +352,6 @@ def build_report_pdf(summary: dict, period_label: str | None = None, battery=Non
     ))
 
     if battery:
-        story += _battery_pages(battery, soh_pct)
+        story += _battery_pages(battery, soh_pct, lifetime_discharge_kwh)
     doc.build(story)
     return buf.getvalue()

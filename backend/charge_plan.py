@@ -10,7 +10,7 @@ USE = "use"
 
 
 NOMINAL_VOLTAGE = 51.2
-# Deye SE-F16-A, recommended for regular operation (absolute limits: 160 A / 230 A).
+# Deye SE-F16 allows 160 A / 230 A; these are the values Deye recommends for the SE-F16-A.
 RECOMMENDED_CHARGE_A = 95
 RECOMMENDED_DISCHARGE_A = 157
 

@@ -7,7 +7,7 @@ from sqlalchemy.orm import sessionmaker
 from charge_plan import HourForecast, PlannerSettings, build_plan
 from charge_shadow import to_local
 from g12w_calculator import G12WCalculator
-from inverter_control import AUTO, CONFLICT, OFF, ControlError, InverterControl
+from inverter_control import AUTO, CONFLICT, OFF, MIN_GRID_A, ControlError, InverterControl
 from inverter_settings import (
     FIRST_REGISTER, InverterSettings, UnsafeSettings, needs_write, self_use_settings, settings_for,
 )
@@ -205,9 +205,9 @@ def test_heavy_import_slows_down_charging(setup, db):
     db.add(TelemetryRaw(timestamp=EVENING, grid_power=13_500, battery_power=-3000, soc=50))
     db.commit()
     control.protect_connection(EVENING)
-    assert inverter.registers[128] < amps - 15
+    assert inverter.registers[128] == MIN_GRID_A < amps
     control.tick(EVENING + timedelta(minutes=15))
-    assert inverter.registers[128] < amps - 15
+    assert inverter.registers[128] == MIN_GRID_A
 
 
 def test_schedule_disabled_in_the_inverter_is_reported(setup):
@@ -253,3 +253,32 @@ def test_small_corrections_do_not_wear_the_inverter_memory():
     assert not needs_write(base, replace(base, socs=(24,) + base.socs[1:]))
     assert needs_write(base, replace(base, socs=(60,) + base.socs[1:]))
     assert needs_write(replace(base, grid_charge=(1,) + base.grid_charge[1:]), base)
+
+
+@pytest.mark.parametrize("load, soc", [(0.7, 20), (1.0, 20), (1.5, 20), (1.5, 60)])
+def test_night_charging_ends_shortly_before_the_expensive_tariff(setup, load, soc):
+    control, inverter, plans = setup
+    plans.load, plans.soc = load, soc
+    enable(control)
+    target, reached_at = inverter.registers[170], None
+    for minute in range(0, 8 * 60 - 5, 5):
+        now = EVENING + timedelta(minutes=minute)
+        plans.now = now
+        control.tick(now)
+        if inverter.registers[128] and plans.soc < target:
+            plans.soc = min(target, plans.soc + inverter.registers[128] * 51.2 / 1000 / 12 / 16 * 100)
+        if reached_at is None and plans.soc >= target - 1:
+            reached_at = to_local(now)
+    assert target > soc
+    assert reached_at is not None and reached_at.hour < 6
+    assert reached_at.hour >= 3
+
+
+def test_sunny_forecast_leaves_room_in_the_battery(setup):
+    control, inverter, plans = setup
+    plans.soc = 20
+    enable(control)
+    cloudy_target = inverter.registers[170]
+    plans.pv = {hour: 5.0 for hour in range(9, 15)}
+    sunny = plans.current_plan()["slots"][0]
+    assert sunny.target_soc < cloudy_target - 20

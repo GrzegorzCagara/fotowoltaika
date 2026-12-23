@@ -20,7 +20,8 @@ SLOTS = 6
 EVERY_DAY = 0xFF
 MIN_SOC, MAX_SOC = 20, 100
 MIN_CHARGE_A = 40
-GENTLE_GRID_A = 40
+GENTLE_GRID_A = 20
+FINISH_BEFORE_TARIFF_END = 1.1
 MATERIAL_SOC_CHANGE = 5
 MATERIAL_AMPS_CHANGE = 10
 
@@ -126,7 +127,7 @@ def _grid_charge_amps(slots, now, soc, planner):
         if slot.mode == CHARGE:
             hours = max(0.25, (slot.end - max(slot.start, now)).total_seconds() / 3600.0)
             amps = planner.kwh(slot.target_soc - soc) * 1000.0 / hours / NOMINAL_VOLTAGE
-            return max(GENTLE_GRID_A, min(RECOMMENDED_CHARGE_A, _round_up(amps * 1.2)))
+            return max(GENTLE_GRID_A, min(RECOMMENDED_CHARGE_A, _round_up(amps * FINISH_BEFORE_TARIFF_END)))
         soc = slot.expected_end_soc
     return GENTLE_GRID_A
 

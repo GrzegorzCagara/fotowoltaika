@@ -23,13 +23,16 @@ Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w 
 - Kwiecień: ok. 9 zł drożej od autokonsumpcji przez 40% zapasu zużycia.
 
 ## Ochrona baterii
-- Limit 95 A ładowania i 157 A rozładowania: zalecenie Deye dla SE-F16-A (maksimum 160 A / 230 A).
+- Limit 95 A ładowania i 157 A rozładowania: zalecenie Deye dla SE-F16-A (maksimum dla obu modeli 160 A / 230 A). Zamontowana jest SE-F16.
   Do potwierdzenia: model z tabliczki baterii i jego karta katalogowa.
 - Falownik ma dziś ustawione 150 A. Najwyższe zmierzone ładowanie: 8,7 kW.
 - Koszt limitu w symulacji: praktycznie zero, latem i zimą.
 - Eksport zatrzymuje się na ok. 6 kW (rejestr 143 = 6000). Przy pełnej baterii i mocnym słońcu
   reszta produkcji przepada. Przed zmianą sprawdzić warunki przyłączenia.
-- Sterowanie dobiera najniższy prąd (od 40 A), który wystarczy do naładowania ze słońca lub w tanim oknie.
+- Sterowanie dobiera najniższy prąd, który wystarczy: ze słońca od 40 A, z sieci od 20 A. Duże nocne ładowanie kończy się krótko przed 6:00, małe doładowanie wcześniej.
+- Cel ładowania zależy od prognozy słońca, więc przed słonecznym dniem zostaje miejsce w baterii.
+- Limit 95% sprawdzony i odrzucony: ok. 0,5 punktu pojemności mniej straty w 10 lat, a kosztuje 35–40 zł rocznie.
+- Limit energii z instrukcji SE-F16: 25 MWh. Zużycie pokazuje raport PDF (licznik falownika).
 - Do zrobienia przed latem:
   - latem niższy górny limit (80% kosztuje ok. 34 zł za czerwiec–sierpień, 90% ok. 13 zł)
     i co jakiś czas pełne ładowanie do wyrównania ogniw.

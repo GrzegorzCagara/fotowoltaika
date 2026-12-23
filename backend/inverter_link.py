@@ -2,6 +2,7 @@
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from pysolarmanv5 import PySolarmanV5
 
@@ -12,6 +13,9 @@ SLAVE_ID = 1
 
 ATTEMPTS = 4
 RETRY_DELAY_S = 2
+
+TOTAL_DISCHARGE = 518
+REPORT_WAIT_S = 5
 
 logger = logging.getLogger("InverterLink")
 
@@ -31,6 +35,10 @@ def open_client(socket_timeout=3):
 
 
 class InverterLink:
+    def lifetime_discharge_kwh(self):
+        low, high = self.read(TOTAL_DISCHARGE, 2)
+        return (low + (high << 16)) / 10.0
+
     def read(self, start, quantity):
         return self._call(lambda client: client.read_holding_registers(register_addr=start, quantity=quantity))
 
@@ -53,3 +61,25 @@ class InverterLink:
                 return action(client)
             finally:
                 client.disconnect()
+
+
+class LifetimeDischarge:
+    """Keeps a report from waiting long for an inverter that does not answer."""
+
+    def __init__(self, link, wait_s=REPORT_WAIT_S):
+        self.link, self.wait_s = link, wait_s
+        self._reader = ThreadPoolExecutor(max_workers=1)
+        self._reading = None
+        self._last_kwh = None
+
+    def latest(self):
+        if self._reading is None or self._reading.done():
+            self._reading = self._reader.submit(self._read)
+        try:
+            self._reading.result(timeout=self.wait_s)
+        except Exception:
+            logger.warning("Lifetime battery counter unavailable", exc_info=True)
+        return self._last_kwh
+
+    def _read(self):
+        self._last_kwh = self.link.lifetime_discharge_kwh()

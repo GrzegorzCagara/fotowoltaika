@@ -63,3 +63,41 @@ def test_missing_temperatures_do_not_break_the_report(db):
     assert b["temp_avg"] is None and b["avg_charge_kw"] == 0
     pdf = main.download_report_pdf("2026-12-07", "2026-12-07", db).body
     assert pdf.count(b"/Type /Page\n") == 2
+
+
+def test_lifetime_throughput_is_shown_against_the_limit():
+    from inverter_link import InverterLink
+    from report import _throughput
+
+    link = InverterLink()
+    link.read = lambda start, quantity: {(518, 2): [13528, 0]}[(start, quantity)]
+    assert link.lifetime_discharge_kwh() == pytest.approx(1352.8)
+    link.read = lambda start, quantity: [0, 1]
+    assert link.lifetime_discharge_kwh() == pytest.approx(6553.6)
+    assert _throughput(1352.8) == "1.35 z 25 MWh (5.4 %)"
+    assert _throughput(None) == "brak danych"
+
+
+def test_report_does_not_wait_for_a_silent_inverter():
+    import threading
+    import time
+    from inverter_link import LifetimeDischarge
+
+    class Link:
+        answer = 1352.8
+        release = threading.Event()
+
+        def lifetime_discharge_kwh(self):
+            if self.answer is None:
+                self.release.wait(5)
+                raise TimeoutError("offline")
+            return self.answer
+
+    link = Link()
+    counter = LifetimeDischarge(link, wait_s=0.1)
+    assert counter.latest() == 1352.8
+    link.answer = None
+    started = time.monotonic()
+    assert counter.latest() == counter.latest() == 1352.8
+    assert time.monotonic() - started < 1
+    link.release.set()
