@@ -27,7 +27,7 @@ from charge_shadow import REFRESH_INTERVAL_S as PLAN_REFRESH_INTERVAL_S, ChargeP
 from diagnostics import SystemDiagnostics
 from forecast import PVForecaster
 from inverter_control import AUTO, ControlError, InverterControl
-from inverter_link import InverterLink
+from inverter_link import InverterLink, LifetimeDischarge
 from battery_range import BatteryRangeCalculator
 from equipment import build_voltage_snapshot
 from energy_prices import build_sales_snapshot, export_value_pln, refresh_sales_data
@@ -93,7 +93,9 @@ logger = logging.getLogger("DeyeMonitor")
 
 
 charge_plan_service = ChargePlanService(SessionLocal, forecaster, G12WCalculator(), Rates(RATE_T1, RATE_T2))
-inverter_control = InverterControl(SessionLocal, charge_plan_service, InverterLink())
+inverter_link = InverterLink()
+lifetime_discharge = LifetimeDischarge(inverter_link)
+inverter_control = InverterControl(SessionLocal, charge_plan_service, inverter_link)
 
 
 def _localize_utc(ts):
@@ -771,7 +773,8 @@ def download_report_pdf(
 
     summary = _compute_summary(db, d_from, d_to)
     battery = battery_stats(db, d_from, d_to, _local_day_bounds_utc, health_tracker.capacity_kwh)
-    pdf = build_report_pdf(summary, battery=battery, soh_pct=_soh_at(db, d_to))
+    pdf = build_report_pdf(summary, battery=battery, soh_pct=_soh_at(db, d_to),
+                           lifetime_discharge_kwh=lifetime_discharge.latest() if battery else None)
 
     filename = f"raport_{from_date}_{to_date}.pdf"
     return Response(
