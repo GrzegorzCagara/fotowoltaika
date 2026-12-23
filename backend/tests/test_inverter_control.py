@@ -7,6 +7,7 @@ from sqlalchemy.orm import sessionmaker
 from charge_plan import HourForecast, PlannerSettings, build_plan
 from charge_shadow import to_local
 from g12w_calculator import G12WCalculator
+from inverter_clock import InverterClock, decode_time, encode_time
 from inverter_control import AUTO, CONFLICT, OFF, MIN_GRID_A, ControlError, InverterControl
 from inverter_settings import (
     FIRST_REGISTER, InverterSettings, UnsafeSettings, needs_write, self_use_settings, settings_for,
@@ -14,6 +15,7 @@ from inverter_settings import (
 from models import ControlState, ControlWrite, TelemetryRaw
 
 EVENING = datetime(2026, 12, 8, 21, 5)   # 22:05 in Warsaw
+LOCAL_EVENING = datetime(2026, 12, 8, 22, 5)
 ALLOWED = {108, 128, *range(148, 154), *range(166, 178)}
 
 
@@ -22,6 +24,7 @@ class FakeInverter:
 
     def __init__(self):
         self.registers = [0] * 200
+        self.registers[62:65] = encode_time(LOCAL_EVENING)
         self.registers[108:110] = [150, 150]
         self.registers[128:131] = [40, 0, 1]
         self.registers[141:147] = [1, 1, 6000, 0, 1, 255]
@@ -63,7 +66,8 @@ class FakePlanService:
 @pytest.fixture
 def setup(db):
     inverter, plans = FakeInverter(), FakePlanService()
-    control = InverterControl(sessionmaker(bind=db.get_bind()), plans, inverter)
+    control = InverterControl(sessionmaker(bind=db.get_bind()), plans, inverter,
+                              InverterClock(inverter, lambda: LOCAL_EVENING))
     return control, inverter, plans
 
 
@@ -282,3 +286,71 @@ def test_sunny_forecast_leaves_room_in_the_battery(setup):
     plans.pv = {hour: 5.0 for hour in range(9, 15)}
     sunny = plans.current_plan()["slots"][0]
     assert sunny.target_soc < cloudy_target - 20
+
+
+def set_inverter_clock(inverter, at):
+    inverter.registers[62:65] = encode_time(at)
+
+
+def test_clock_registers_read_from_the_real_inverter():
+    assert decode_time([6668, 5901, 10253]) == datetime(2026, 12, 23, 13, 40, 13)
+    assert encode_time(datetime(2026, 12, 23, 13, 40, 13)) == (6668, 5901, 10253)
+    assert decode_time([0, 0, 0]) is None
+
+
+@pytest.mark.parametrize("error", [timedelta(minutes=46), timedelta(minutes=-3), timedelta(hours=1), timedelta(days=400)])
+def test_wrong_clock_is_set_before_the_schedule(setup, error):
+    control, inverter, _ = setup
+    control.probe(EVENING)
+    set_inverter_clock(inverter, LOCAL_EVENING + error)
+    inverter.writes.clear()
+    control.set_mode(AUTO, EVENING)
+    assert inverter.writes[0] == (62, encode_time(LOCAL_EVENING))
+    assert len(inverter.writes) > 1
+
+
+def test_unreadable_clock_is_set(setup):
+    control, inverter, _ = setup
+    inverter.registers[62:65] = [0, 0, 0]
+    enable(control)
+    assert decode_time(inverter.registers[62:65]) == LOCAL_EVENING
+
+
+def test_small_clock_error_is_left_alone(setup):
+    control, inverter, _ = setup
+    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(seconds=90))
+    enable(control)
+    assert all(start != 62 for start, _ in inverter.writes)
+
+
+def test_clock_is_checked_again_while_control_runs(setup):
+    control, inverter, _ = setup
+    enable(control)
+    inverter.writes.clear()
+    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(hours=1))
+    control.tick(EVENING + timedelta(minutes=15))
+    assert inverter.writes == [(62, encode_time(LOCAL_EVENING))]
+
+
+def test_schedule_is_not_written_when_the_clock_cannot_be_set(setup, db):
+    control, inverter, _ = setup
+    control.probe(EVENING)
+    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(minutes=46))
+    inverter.writes.clear()
+    inverter.ignores_writes = True
+    control.set_mode(AUTO, EVENING)
+    assert [start for start, _ in inverter.writes] == [62]
+    assert "zegara" in state_of(db).error
+
+
+def test_clock_can_be_set_while_control_is_off(setup, db):
+    control, inverter, _ = setup
+    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(minutes=46))
+    control.tick(EVENING)
+    assert inverter.writes == []
+    control.correct_clock()
+    assert inverter.writes == [(62, encode_time(LOCAL_EVENING))]
+    inverter.ignores_writes = True
+    set_inverter_clock(inverter, LOCAL_EVENING + timedelta(minutes=46))
+    with pytest.raises(ControlError):
+        control.correct_clock()

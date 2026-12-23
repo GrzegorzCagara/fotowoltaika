@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from charge_plan import CHARGE, HOLD
 from charge_shadow import to_local
+from inverter_clock import ClockError, InverterClock
 from inverter_settings import (
     EVERY_DAY, FIRST_REGISTER, GRID_CHARGE_A, GRID_CHARGE_ENABLED, LAST_REGISTER, SCHEDULE_DAYS,
     InverterSettings, needs_write, parse_settings, self_use_settings, settings_for, with_override,
@@ -43,10 +44,11 @@ def _load(text):
 
 
 class InverterControl:
-    def __init__(self, session_factory, plan_service, link):
+    def __init__(self, session_factory, plan_service, link, clock=None):
         self.session_factory = session_factory
         self.plan_service = plan_service
         self.link = link
+        self.clock = clock or InverterClock(link)
         self._lock = threading.Lock()
 
     def probe(self, now=None):
@@ -66,6 +68,13 @@ class InverterControl:
                 raise ControlError(f"Próba nieudana: {before.grid_charge_a} → {changed} → {restored} A")
             state.probed_at = now or utc_now()
             state.original = state.original or _dump(before)
+
+    def correct_clock(self):
+        with self._session():
+            try:
+                self.clock.correct()
+            except ClockError as error:
+                raise ControlError(str(error)) from error
 
     def set_mode(self, mode, now=None):
         now = now or utc_now()
@@ -184,6 +193,7 @@ class InverterControl:
                 return
         if state.override_until and now >= state.override_until:
             state.override_action, state.override_until = None, None
+        self.clock.correct()
         plan = self._plan()
         slots = with_override(plan["slots"], state.override_action, plan["soc"])
         wanted = settings_for(slots, plan["hours"], to_local(now), plan["soc"], self.plan_service.settings)

@@ -6,13 +6,13 @@ import auth
 import main
 
 AUTH = {"Authorization": "Bearer test-token"}
-PATHS = ["/api/v1/control/probe", "/api/v1/control/mode/auto", "/api/v1/control/override/charge"]
+PATHS = ["/api/v1/control/probe", "/api/v1/control/clock", "/api/v1/control/mode/auto", "/api/v1/control/override/charge"]
 
 
 @pytest.fixture
 def client(monkeypatch):
     calls = []
-    for name in ("probe", "set_mode", "override"):
+    for name in ("probe", "correct_clock", "set_mode", "override"):
         monkeypatch.setattr(main.inverter_control, name, lambda *a, **k: calls.append(a))
     monkeypatch.setattr(main.inverter_control, "status", lambda db: {"mode": "off"})
     app = FastAPI()
