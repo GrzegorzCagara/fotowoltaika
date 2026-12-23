@@ -19,7 +19,7 @@ HOUR = timedelta(hours=1)
 PROFILE_DAYS = 14
 # Backtest 10-12.2026: +40% over the average load cut T1 purchases most, while
 # unused energy simply stays in the battery for the next expensive block.
-LOAD_MARGIN = 1.4
+LOAD_MARGIN = 1.2
 HORIZON_HOURS = 96
 SHOWN_SLOTS = 5
 MIN_SAMPLES_PER_HOUR = 60

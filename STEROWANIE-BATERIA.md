@@ -3,7 +3,7 @@
 Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w T1 zasilać dom z baterii.
 
 ## Algorytm (`backend/charge_plan.py`)
-- Zużycie: średnia z 14 dni dla każdej godziny, osobno dni robocze i wolne, plus 40% zapasu.
+- Zużycie: średnia z 14 dni dla każdej godziny, osobno dni robocze i wolne, plus 20% zapasu (`LOAD_MARGIN`, do 23.12.2026 było 40%).
 - Produkcja: prognoza Open-Meteo dla obu połaci.
 - Przed każdym blokiem T1 ładuje tyle, ile zabraknie do jego końca, z rezerwą 20%.
 - Gdy okno 13–15 nie wystarczy na wieczór, więcej ładuje już w nocy.
@@ -20,7 +20,7 @@ Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w 
 ## Sprawdzenie na lato (pogoda III–VIII 2026, zużycie z września)
 - Czerwiec–sierpień: 0 kWh ładowania baterii z sieci, 14 kWh pobrane nocami przez 3 miesiące.
 - Koszt praktycznie taki sam jak przy zwykłej autokonsumpcji (różnica ok. 2 zł).
-- Kwiecień: ok. 9 zł drożej od autokonsumpcji przez 40% zapasu zużycia.
+- Kwiecień: ok. 9 zł drożej od autokonsumpcji przy 40% zapasu zużycia.
 
 ## Ochrona baterii
 - Limit 95 A ładowania i 157 A rozładowania: zalecenie Deye dla SE-F16-A (maksimum dla obu modeli 160 A / 230 A). Zamontowana jest SE-F16.
@@ -33,6 +33,9 @@ Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w 
 - Cel ładowania zależy od prognozy słońca, więc przed słonecznym dniem zostaje miejsce w baterii.
 - Limit 95% sprawdzony i odrzucony: ok. 0,5 punktu pojemności mniej straty w 10 lat, a kosztuje 35–40 zł rocznie.
 - Limit energii z instrukcji SE-F16: 25 MWh. Zużycie pokazuje raport PDF (licznik falownika).
+- Zapas zużycia do sprawdzenia w styczniu 2027. Zwiększyć do 30–40%, jeśli w dni robocze bateria będzie pusta przed 22:00,
+  a cel ładowania był niższy niż 100%. Symulacja październik–grudzień: 20% kosztuje 6 zł więcej niż 40%, a 0% o 23 zł więcej.
+  Zużycie 15–22 w 19 dniach roboczych: średnio 77% baterii (46–95%), najwięcej w czwartki i piątki.
 - Do zrobienia przed latem:
   - latem niższy górny limit (80% kosztuje ok. 34 zł za czerwiec–sierpień, 90% ok. 13 zł)
     i co jakiś czas pełne ładowanie do wyrównania ogniw.
