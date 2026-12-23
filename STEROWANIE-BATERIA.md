@@ -50,7 +50,12 @@ Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w 
 1. Do `backend/.env` na serwerze dodać `CONTROL_TOKEN=` z długim losowym hasłem, innym niż `API_TOKEN`. Bez niego sterowanie jest zablokowane.
    Ten sam token wpisać jako `deye.control.token=` w `android/local.properties` i zbudować aplikację. Bez niego przyciski są ukryte.
 2. Próba zapisu: `POST /api/v1/control/probe`.
-3. Odciąć loggerowi (192.168.1.166) internet w routerze. Sieć lokalna musi zostać. Przestaną wtedy działać Deye Cloud i jego aplikacja, także zdalny serwis instalatora.
+3. Odciąć loggerowi internet na jego stronie `http://192.168.1.166`, zakładka Quick set (router tego nie potrafi):
+   - „Obtain an IP address automatically”: Disable, adres i maska bez zmian, „Gateway address”: `192.168.1.254` (nieużywany adres).
+   - Hasło Wi-Fi jest na tej samej stronie, nie zmieniać go. Po „Save” logger się restartuje.
+   - Sprawdzić: „Remote server A” to Not connected, a mini PC nadal czyta dane.
+   - Cofnięcie: brama `192.168.1.1` i Enable. Gdy logger zniknie z sieci: jego własne Wi-Fi `AP_…` i `http://10.10.100.254`.
+   - Przestaną działać Deye Cloud i jego aplikacja, także zdalny serwis instalatora.
 4. Włączyć: `POST /api/v1/control/mode/auto`.
 5. Wyłączyć: `POST /api/v1/control/mode/off`. Zostaje zwykła autokonsumpcja bez ładowania z sieci.
 6. Na chwilę: `POST /api/v1/control/override/charge` albo `hold` (do końca bieżącej strefy), powrót: `plan`.
