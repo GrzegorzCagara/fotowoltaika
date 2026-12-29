@@ -43,7 +43,7 @@ Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w 
 ## Etapy
 1. **Na sucho (działa).** `backend/charge_shadow.py` tylko czyta dane. Tabela `shadow_hours` porównuje plan z rzeczywistością.
 2. **Próba zapisu (udana 22.12.2026).** Limit ładowania z sieci 40 → 35 → 40 A.
-3. **Automat (kod gotowy, wyłączony).** `backend/inverter_control.py`.
+3. **Automat (włączony 29.12.2026 o 14:06, po odcięciu Deye Cloud).** `backend/inverter_control.py`.
    Test 29.12.2026 bez odcinania Deye: od 9:05 do 13:42 Deye Cloud nadpisał ustawienia 3 razy i program się zatrzymał.
    Oba sterowania naraz nie działają, najpierw trzeba odciąć Deye.
 4. **Przyciski w aplikacji (gotowe).** Karta „Plan baterii” na ekranie „Dom”.
@@ -54,11 +54,15 @@ Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w 
 2. Próba zapisu: `POST /api/v1/control/probe`.
 3. Odciąć loggerowi internet na jego stronie `http://192.168.1.166`, zakładka Quick set (router tego nie potrafi):
    - „Obtain an IP address automatically”: Disable, adres i maska bez zmian, „Gateway address”: `192.168.1.254` (nieużywany adres).
-   - Hasło Wi-Fi jest na tej samej stronie, nie zmieniać go. Po „Save” logger się restartuje.
+   - W polu „Password” trzeba wpisać hasło domowego Wi-Fi (sieci z pola „Network name (SSID)”), nie nowe i nie to od `AP_…`.
+     Przy złym haśle logger znika z sieci: połączyć się z jego Wi-Fi `AP_…`, wejść na `http://10.10.100.254` i poprawić.
+   - Po „Save” logger się restartuje, wraca po 1–3 minutach. Przeglądarka może pokazywać starą stronę, odświeżyć Ctrl+F5.
    - Sprawdzić: „Remote server A” to Not connected, a mini PC nadal czyta dane.
    - Cofnięcie: brama `192.168.1.1` i Enable. Gdy logger zniknie z sieci: jego własne Wi-Fi `AP_…` i `http://10.10.100.254`.
    - Przestaną działać Deye Cloud i jego aplikacja, także zdalny serwis instalatora.
-4. Włączyć: `POST /api/v1/control/mode/auto`.
+   - Dostęp dla instalatora: najpierw wyłączyć sterowanie (punkt 5), dopiero potem cofnąć. Inaczej Deye Cloud i program będą się nadpisywać.
+4. Włączyć zaraz po odcięciu: `POST /api/v1/control/mode/auto`. Bez tego w falowniku zostają ostatnie ustawienia Deye,
+   np. bez ładowania z sieci i z limitem poboru 1000 W.
 5. Wyłączyć: `POST /api/v1/control/mode/off`. Zostaje zwykła autokonsumpcja bez ładowania z sieci.
 6. Na chwilę: `POST /api/v1/control/override/charge` albo `hold` (do końca bieżącej strefy), powrót: `plan`.
 
