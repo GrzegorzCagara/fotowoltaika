@@ -9,7 +9,7 @@ from charge_plan import CHARGE, HOLD
 from charge_shadow import to_local
 from inverter_clock import InverterClock
 from inverter_settings import (
-    EVERY_DAY, FIRST_REGISTER, GRID_CHARGE_A, GRID_CHARGE_ENABLED, LAST_REGISTER, SCHEDULE_DAYS,
+    EVERY_DAY, FIRST_REGISTER, GRID_CHARGE_A, GRID_CHARGE_ENABLED, GRID_LIMIT_W, LAST_REGISTER, SCHEDULE_DAYS,
     InverterSettings, in_inverter_time, needs_write, parse_settings, self_use_settings, settings_for, with_override,
 )
 from models import ControlState, ControlWrite, TelemetryRaw
@@ -19,7 +19,6 @@ logger = logging.getLogger("InverterControl")
 OFF, AUTO, CONFLICT = "off", "auto", "conflict"
 MAX_EXTERNAL_CHANGES = 3
 EXTERNAL_CHANGE_MEMORY = timedelta(days=1)
-IMPORT_LIMIT_W = 12_500  # the grid connection allows 14 kW
 MIN_GRID_A = 10
 ERROR_ALERT_AFTER = timedelta(minutes=30)
 CLOCK_ALERT_MIN = 30
@@ -124,9 +123,9 @@ class InverterControl:
                 return
             sample = db.query(TelemetryRaw).order_by(TelemetryRaw.timestamp.desc()).first()
             fresh = sample is not None and now - sample.timestamp < timedelta(minutes=1)
-            if not fresh or sample.grid_power <= IMPORT_LIMIT_W or sample.battery_power > -300:
+            if not fresh or sample.grid_power <= GRID_LIMIT_W or sample.battery_power > -300:
                 return
-            excess_a = (sample.grid_power - IMPORT_LIMIT_W) / 51.2
+            excess_a = (sample.grid_power - GRID_LIMIT_W) / 51.2
             reduced = max(MIN_GRID_A, int(settings.grid_charge_a - excess_a - 5))
             if reduced < settings.grid_charge_a:
                 self._write(db, state, replace(settings, grid_charge_a=reduced), now)
@@ -213,7 +212,8 @@ class InverterControl:
         wanted = in_inverter_time(wanted, self.clock_minutes_ahead, current)
         if state.grid_limit_until and now < state.grid_limit_until and written is not None:
             wanted = replace(wanted, grid_charge_a=min(wanted.grid_charge_a, written.grid_charge_a))
-        if force or needs_write(current, wanted):
+        inverter_clock = to_local(now) + timedelta(minutes=self.clock_minutes_ahead)
+        if force or needs_write(current, wanted, inverter_clock):
             self._write(db, state, wanted, now)
         else:
             state.written = _dump(current)

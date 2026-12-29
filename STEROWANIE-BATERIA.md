@@ -44,6 +44,8 @@ Cel: własny algorytm zamiast harmonogramu Deye Cloud. Kupować prąd w T2, a w 
 1. **Na sucho (działa).** `backend/charge_shadow.py` tylko czyta dane. Tabela `shadow_hours` porównuje plan z rzeczywistością.
 2. **Próba zapisu (udana 22.12.2026).** Limit ładowania z sieci 40 → 35 → 40 A.
 3. **Automat (kod gotowy, wyłączony).** `backend/inverter_control.py`.
+   Test 29.12.2026 bez odcinania Deye: od 9:05 do 13:42 Deye Cloud nadpisał ustawienia 3 razy i program się zatrzymał.
+   Oba sterowania naraz nie działają, najpierw trzeba odciąć Deye.
 4. **Przyciski w aplikacji (gotowe).** Karta „Plan baterii” na ekranie „Dom”.
 
 ## Uruchomienie sterowania
@@ -67,10 +69,13 @@ Zapytania wymagają nagłówków `Authorization: Bearer <API_TOKEN>` i `X-Contro
   falownik ignoruje (Time Sync jest wyłączony), więc program co 15 minut mierzy różnicę i przesuwa o nią godziny w harmonogramie.
   Krok to 5 minut. Przy różnicy ponad 30 minut jest alert: ustawić godzinę na ekranie falownika.
 - Plan jest zapisany w 6 przedziałach falownika, więc awaria serwera nie zatrzymuje pracy.
-- Zapisywane są tylko rejestry: 108 i 128 (prąd ładowania), 148–153 (godziny), 166–171 (% baterii), 172–177 (ładowanie z sieci).
+- Zapisywane są tylko rejestry: 108 i 128 (prąd ładowania), 148–153 (godziny), 166–171 (% baterii), 172–177 (ładowanie z sieci), 191 (limit poboru z sieci).
   Limitu oddawania do sieci (143) program nie dotyka. 6 kW to moc zgłoszona w PGE, zmiana planowana wiosną 2027.
 - Limity na sztywno: bateria 20–100%, prąd do 95 A. Złe wartości są odrzucane przed zapisem.
-- Każdy zapis jest odczytywany i porównywany. Drobnych zmian nie zapisuje.
+- Limit poboru z sieci (Grid Peak Shaving, 191) program ustawia na 12 500 W. Deye Cloud zmienia go w ciągu dnia
+  (29.12.2026: 1749, potem 1000 W), a przy niskim limicie bateria oddaje prąd do domu mimo ładowania.
+- Każdy zapis jest odczytywany i porównywany. Drobnych zmian nie zapisuje, a zmiany na później
+  czekają do ostatniej godziny przed startem, chyba że są duże (15% baterii, 30 A).
 - Pobór z sieci powyżej 12,5 kW zmniejsza ładowanie (przyłącze 14 kW).
 - 3 obce zmiany w ciągu doby (np. Deye Cloud) zatrzymują sterowanie i dają alert.
 - Brak łączności lub planu przez 30 minut daje alert.

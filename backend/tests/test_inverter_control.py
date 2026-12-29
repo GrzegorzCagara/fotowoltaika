@@ -16,7 +16,7 @@ from models import ControlState, ControlWrite, TelemetryRaw
 
 EVENING = datetime(2026, 12, 8, 21, 5)   # 22:05 in Warsaw
 LOCAL_EVENING = datetime(2026, 12, 8, 22, 5)
-ALLOWED = {108, 128, *range(148, 154), *range(166, 178)}
+ALLOWED = {108, 128, *range(148, 154), *range(166, 178), 191}
 
 
 def encode_time(at):
@@ -35,6 +35,7 @@ class FakeInverter:
         self.registers[148:154] = [100, 500, 900, 1300, 1700, 2100]
         self.registers[154:160] = [12000] * 6
         self.registers[166:172] = [21] * 6
+        self.registers[178], self.registers[191] = 11064, 1749
         self.writes = []
         self.offline = self.ignores_writes = False
 
@@ -121,6 +122,8 @@ def test_workday_schedule_is_written_and_confirmed(setup, db):
     assert r[167] == r[169] == 20
     assert r[166] == r[170] == r[171] > 80
     assert r[108] <= 95 and r[128] <= 95
+    assert r[191] == 12_500
+    assert r[143] == 6000
     untouched = [i for i in range(200) if i not in ALLOWED]
     assert [r[i] for i in untouched] == [before[i] for i in untouched]
     assert db.query(ControlWrite).one().confirmed
@@ -227,7 +230,7 @@ def test_schedule_disabled_in_the_inverter_is_reported(setup):
 
 @pytest.mark.parametrize("change", [
     {"socs": (10, 20, 20, 20, 20, 20)}, {"socs": (20, 20, 101, 20, 20, 20)}, {"max_charge_a": 150},
-    {"max_charge_a": 0}, {"grid_charge_a": 96}, {"times": (0, 600, 600, 1500, 2200, 2300)},
+    {"grid_limit_w": 1000}, {"grid_limit_w": 14_500}, {"max_charge_a": 0}, {"grid_charge_a": 96}, {"times": (0, 600, 600, 1500, 2200, 2300)},
     {"times": (0, 660, 1300, 1500, 2200, 2300)}, {"grid_charge": (0, 0, 0, 0, 0, 3)},
 ])
 def test_unsafe_settings_never_reach_the_inverter(change):
@@ -258,9 +261,69 @@ def test_sunny_day_charges_slowly_and_strongly_only_when_needed():
 
 def test_small_corrections_do_not_wear_the_inverter_memory():
     base = self_use_settings(datetime(2026, 12, 8))
-    assert not needs_write(base, replace(base, socs=(24,) + base.socs[1:]))
-    assert needs_write(base, replace(base, socs=(60,) + base.socs[1:]))
-    assert needs_write(replace(base, grid_charge=(1,) + base.grid_charge[1:]), base)
+    night = datetime(2026, 12, 8, 1)
+    assert not needs_write(base, replace(base, socs=(24,) + base.socs[1:]), night)
+    assert needs_write(base, replace(base, socs=(60,) + base.socs[1:]), night)
+    assert needs_write(replace(base, grid_charge=(1,) + base.grid_charge[1:]), base, night)
+
+
+def morning_plan(night_soc, amps, max_amps=None):
+    return InverterSettings((0, 600, 1300, 1500, 2200, 2300), (night_soc, 20, 100, 20, night_soc, night_soc),
+                            (1, 0, 1, 0, 1, 1), max_amps or amps, amps)
+
+
+def writes_during(plans):
+    current, count = None, 0
+    for at, wanted in plans:
+        hour, minute = map(int, at.split(":"))
+        if current is None or needs_write(current, wanted, datetime(2026, 12, 29, hour, minute)):
+            current, count = wanted, count + 1
+    return count
+
+
+def test_corrections_for_later_hours_wait():
+    """Plans of 2026-12-29, when every one of them was written."""
+    assert writes_during([("9:05", morning_plan(58, 85)), ("9:11", morning_plan(57, 70)),
+                          ("9:56", morning_plan(63, 70)), ("10:11", morning_plan(63, 60))]) == 1
+
+
+def test_postponed_correction_is_written_before_charging_starts():
+    before, wanted = morning_plan(58, 60), morning_plan(58, 45)
+    assert not needs_write(before, wanted, datetime(2026, 12, 29, 11, 55))
+    assert needs_write(before, wanted, datetime(2026, 12, 29, 12, 5))
+    assert needs_write(before, wanted, datetime(2026, 12, 29, 13, 30))
+    before, wanted = morning_plan(58, 60), morning_plan(66, 60)
+    assert not needs_write(before, wanted, datetime(2026, 12, 29, 20, 55))
+    for hour, minute in ((21, 5), (22, 30), (23, 30), (3, 0)):
+        assert needs_write(before, wanted, datetime(2026, 12, 29, hour, minute))
+
+
+def test_big_change_for_later_and_more_sun_are_written_at_once():
+    morning, before = datetime(2026, 12, 29, 9), morning_plan(40, 40)
+    assert needs_write(before, morning_plan(60, 40), morning)
+    assert needs_write(before, morning_plan(40, 75), morning)
+    assert needs_write(before, morning_plan(40, 40, max_amps=50), morning)
+
+
+def test_changed_grid_limit_is_put_back_and_counted(setup, db):
+    control, inverter, _ = setup
+    enable(control)
+    inverter.registers[191] = 1000
+    control.tick(EVENING + timedelta(minutes=15))
+    assert inverter.registers[191] == 12_500
+    assert state_of(db).external_changes == 1
+
+
+def test_state_saved_before_the_grid_limit_was_added_still_loads(setup, db):
+    control, inverter, _ = setup
+    enable(control)
+    state = state_of(db)
+    state.written = state.written.replace(', "grid_limit_w": 12500', "")
+    db.commit()
+    control.protect_connection(EVENING)
+    control.tick(EVENING + timedelta(minutes=15))
+    assert state_of(db).mode == AUTO
+    assert state_of(db).external_changes == 0
 
 
 @pytest.mark.parametrize("load, soc", [(0.7, 20), (1.0, 20), (1.5, 20), (1.5, 60)])

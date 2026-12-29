@@ -14,7 +14,8 @@ GRID_CHARGE_ENABLED = 130
 SCHEDULE_DAYS = 146
 SLOT_TIMES = 148
 SLOT_SOCS = 166  # six SOC targets followed by six grid charging switches
-FIRST_REGISTER, LAST_REGISTER = 108, 177
+GRID_LIMIT = 191  # Grid Peak Shaving, Deye Cloud keeps changing it
+FIRST_REGISTER, LAST_REGISTER = 108, GRID_LIMIT
 
 SLOTS = 6
 EVERY_DAY = 0xFF
@@ -23,8 +24,10 @@ MIN_CHARGE_A = 40
 GENTLE_GRID_A = 20
 FINISH_BEFORE_TARIFF_END = 1.1
 CLOCK_STEP_MIN = 5
-MATERIAL_SOC_CHANGE = 5
-MATERIAL_AMPS_CHANGE = 10
+GRID_LIMIT_W = 12_500  # the grid connection allows 14 kW
+MATERIAL_SOC_CHANGE, MATERIAL_SOC_CHANGE_LATER = 5, 15
+MATERIAL_AMPS_CHANGE, MATERIAL_AMPS_CHANGE_LATER = 10, 30
+SOON_MIN = 60
 
 
 class UnsafeSettings(ValueError):
@@ -38,6 +41,7 @@ class InverterSettings:
     grid_charge: tuple
     max_charge_a: int
     grid_charge_a: int
+    grid_limit_w: int = GRID_LIMIT_W
 
     def blocks(self):
         self.validate()
@@ -46,6 +50,7 @@ class InverterSettings:
             (GRID_CHARGE_A, (self.grid_charge_a,)),
             (SLOT_TIMES, self.times),
             (SLOT_SOCS, self.socs + self.grid_charge),
+            (GRID_LIMIT, (self.grid_limit_w,)),
         ]
 
     def validate(self):
@@ -56,6 +61,7 @@ class InverterSettings:
             (len(self.grid_charge) != SLOTS or any(g not in (0, 1) for g in self.grid_charge), "ładowanie z sieci"),
             (not 0 < self.max_charge_a <= RECOMMENDED_CHARGE_A, "prąd ładowania"),
             (not 0 < self.grid_charge_a <= RECOMMENDED_CHARGE_A, "prąd ładowania z sieci"),
+            (self.grid_limit_w != GRID_LIMIT_W, "limit poboru z sieci"),
         ]
         wrong = [name for bad, name in problems if bad]
         if wrong:
@@ -73,6 +79,7 @@ def parse_settings(registers):
         grid_charge=at(SLOT_SOCS + SLOTS, SLOTS),
         max_charge_a=at(MAX_CHARGE_A)[0],
         grid_charge_a=at(GRID_CHARGE_A)[0],
+        grid_limit_w=at(GRID_LIMIT)[0],
     )
 
 
@@ -176,15 +183,34 @@ def _gentle_sun_amps(hours, soc, planner):
     return next(a for a in range(MIN_CHARGE_A, RECOMMENDED_CHARGE_A + 1, 5) if stored(a) >= enough)
 
 
-def needs_write(current, wanted):
-    """Ignore small corrections so the inverter memory is not rewritten all the time."""
-    if current.times != wanted.times:
+def needs_write(current, wanted, clock):
+    """Ignore small corrections, and bigger ones for later hours, so the inverter memory is not rewritten all the time."""
+    if current.times != wanted.times or current.grid_limit_w != wanted.grid_limit_w:
         return True
-    if not wanted.max_charge_a - MATERIAL_AMPS_CHANGE < current.max_charge_a < wanted.max_charge_a + MATERIAL_AMPS_CHANGE:
-        return True
-    if not wanted.grid_charge_a - MATERIAL_AMPS_CHANGE < current.grid_charge_a < wanted.grid_charge_a + MATERIAL_AMPS_CHANGE:
+    soon = [_starts_soon(wanted.times, i, clock) for i in range(SLOTS)]
+    if _amps_differ(current, wanted, any(near and grid for near, grid in zip(soon, wanted.grid_charge))):
         return True
     return any(
-        abs(soc - new_soc) >= MATERIAL_SOC_CHANGE or (grid != new_grid and new_soc <= MIN_SOC)
-        for soc, new_soc, grid, new_grid in zip(current.socs, wanted.socs, current.grid_charge, wanted.grid_charge)
+        abs(soc - new_soc) >= (MATERIAL_SOC_CHANGE if near else MATERIAL_SOC_CHANGE_LATER)
+        or (grid != new_grid and new_soc <= MIN_SOC)
+        for soc, new_soc, grid, new_grid, near
+        in zip(current.socs, wanted.socs, current.grid_charge, wanted.grid_charge, soon)
     )
+
+
+def _starts_soon(times, index, clock):
+    """True also for the slot that is active now."""
+    def minutes_until(time):
+        return (time // 100 * 60 + time % 100 - clock.hour * 60 - clock.minute) % (24 * 60)
+
+    until_start, until_end = minutes_until(times[index]), minutes_until(times[(index + 1) % SLOTS])
+    active = until_start == 0 or 0 < until_end < until_start
+    return active or until_start <= SOON_MIN
+
+
+def _amps_differ(current, wanted, grid_charging_soon):
+    allowed = MATERIAL_AMPS_CHANGE if grid_charging_soon else MATERIAL_AMPS_CHANGE_LATER
+    sun_needs_more = wanted.max_charge_a - current.max_charge_a >= MATERIAL_AMPS_CHANGE
+    return (sun_needs_more
+            or abs(wanted.max_charge_a - current.max_charge_a) >= allowed
+            or abs(wanted.grid_charge_a - current.grid_charge_a) >= allowed)
